@@ -297,7 +297,7 @@ TEST_CASE("Text fits keys of every size", "[streamdeck]")
     INFO(label(m));
     for(int i = 0; i < faceCount(m); i++)
     {
-      Style s;
+      StreamDeck::Style s;
       s.background = Qt::black;
       s.textColor = Qt::white;
       s.text = QStringLiteral("BLACKOUT\nhold 1s");
