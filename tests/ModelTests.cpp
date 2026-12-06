@@ -20,8 +20,8 @@ QGuiApplication& app()
   static int argc = 1;
   static char arg0[] = "streamdeck_models_test";
   static char* argv[] = {arg0, nullptr};
-  static QGuiApplication a{argc, argv};
-  return a;
+  static auto* a = new QGuiApplication{argc, argv};
+  return *a;
 }
 
 std::string label(const Model& m)
