@@ -10,6 +10,8 @@ Open **Edit the layout…** on the device. In **Page presets**, double-click a l
 
 **Test keys** turns the preview border green. Click keys to run their actions, scroll on dials to turn them, or right-click a key to edit it. You can still add pages, edit settings and drop widgets. Stop testing to move keys by dragging them.
 
+Drag **Video tile** onto a key or **Video strip** onto a dial with an LCD. Each shows its part of the deck’s video input. Key and dial actions still work. **Remove video** restores the regular face. The **Video** page preset fills every display, and existing video pages open as individual tiles.
+
 Use **Page presets → Save current page…** or right-click a page and choose **Save as page preset…**. Each saved page is a JSON file in `presets/StreamDeck/` in your score user library. **User:** entries add independent copies, keeping the original page name and key positions. On another deck, all keys, widgets and dials must fit. Images are referenced, not copied; page links and device addresses still refer to their original numbers and names.
 
 Select a process in score to map its controls. **Pin process** keeps this deck on that process as you select other things. Press **Unpin** to follow the selection again. Slot 1 is the first control in the bank; reuse a slot to mirror a control. Bank buttons move by the highest assigned slot on the current page; channel buttons move one control. Vectors and string choices follow the scalar slots. Controls that rebuild the process's ports are excluded.

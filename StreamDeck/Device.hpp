@@ -53,6 +53,4 @@ private:
   std::unique_ptr<deck_device> m_dev;
   QTimer m_replug;
 };
-
-const Model& modelFor(const SpecificSettings& s);
 }

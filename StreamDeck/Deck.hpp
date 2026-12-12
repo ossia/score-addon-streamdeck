@@ -81,7 +81,9 @@ private:
   std::condition_variable m_cv;
   std::vector<FaceState> m_faces;
   std::optional<int> m_pendingBrightness;
-  QImage m_pendingFrame;
+  QImage m_frame;
+  bool m_framePending{};
+  bool m_hasVideo{};
   bool m_stop{};
   std::atomic_bool m_unplugged{false};
   std::thread m_worker;

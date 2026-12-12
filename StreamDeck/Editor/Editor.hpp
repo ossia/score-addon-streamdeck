@@ -8,7 +8,6 @@
 
 #include <verdigris>
 
-class QCheckBox;
 class QComboBox;
 class QLabel;
 class QListWidget;
@@ -115,7 +114,6 @@ private:
   QPushButton* m_pageUp{};
   QPushButton* m_pageDown{};
   QPushButton* m_pageRemove{};
-  QCheckBox* m_pageTexture{};
   DeckView* m_view{};
   ButtonEditor* m_inspector{};
   QSplitter* m_split{};

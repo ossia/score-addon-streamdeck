@@ -22,7 +22,6 @@
 #include <StreamDeck/Engine.hpp>
 #include <StreamDeck/FrameSink.hpp>
 
-#include <QCheckBox>
 #include <QGridLayout>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -261,9 +260,6 @@ void Editor::build()
   pageButtons->addWidget(m_pageDown, 1, 1);
   pageButtons->addWidget(m_pageRemove, 2, 0, 1, 2);
   pagesLay->addLayout(pageButtons);
-  m_pageTexture = new QCheckBox{tr("Video page"), pagesPane};
-  m_pageTexture->setToolTip(tr("The keys show the texture sent to the device"));
-  pagesLay->addWidget(m_pageTexture);
 
   m_tabs = new QTabWidget{pagesPane};
   pagesLay->addWidget(m_tabs, 2);
@@ -387,13 +383,6 @@ void Editor::build()
   connect(m_pageRemove, &QPushButton::clicked, this, &Editor::removePage);
   connect(m_pageUp, &QPushButton::clicked, this, [this] { movePage(-1); });
   connect(m_pageDown, &QPushButton::clicked, this, [this] { movePage(1); });
-  connect(m_pageTexture, &QCheckBox::toggled, this, [this](bool t) {
-    auto l = m_settings.layout;
-    if(m_page >= int(l.pages.size()) || l.pages[m_page].texture == t)
-      return;
-    l.pages[m_page].texture = t;
-    commit(l);
-  });
 
   connect(m_view, &DeckView::selectedChanged, this, &Editor::selectFace);
   connect(m_view, &DeckView::pressed, this, &Editor::onPressed);
@@ -671,8 +660,6 @@ void Editor::refreshPages()
   m_pageUp->setEnabled(m_page > 0);
   m_pageDown->setEnabled(m_page + 1 < n);
   m_pageRemove->setEnabled(n > 1);
-  QSignalBlocker b{m_pageTexture};
-  m_pageTexture->setChecked(m_page < n && m_settings.layout.pages[m_page].texture);
   m_view->setPage(m_page < n ? &m_settings.layout.pages[m_page] : nullptr);
 }
 
@@ -688,7 +675,7 @@ void Editor::refreshFaces()
   const bool live = engineOk && engine->page() == page;
 
   QImage frame;
-  if(live && layoutPage.texture && m_device->frameSink())
+  if(live && m_device->frameSink() && std::ranges::any_of(layoutPage.widgets, &RemoteWidget::video))
     frame = m_device->frameSink()->lastFrame();
 
   const int n = faceCount();
@@ -698,9 +685,16 @@ void Editor::refreshFaces()
     QSize size = m->hasDisplay() ? faceSize(*m, i) : QSize{};
     if(size.isEmpty())
       size = {72, 72};
-    if(live && engine->isTexture(i) && !frame.isNull() && frame.size() == canvasSize(*m))
+    if(live && engine->isTexture(i))
     {
-      faces[i] = frame.copy(tileRect(*m, i)).scaled(size);
+      if(!frame.isNull() && frame.size() == canvasSize(*m))
+        faces[i] = frame.copy(tileRect(*m, i)).scaled(size);
+      else if(!m_test->isChecked())
+      {
+        const auto& active = engine->layout().pages[page];
+        faces[i] = renderStyle(reservedStyle(active.widgets[active.widgetAt(*m, i)], 0),
+                               size, m_images);
+      }
     }
     else if(engineOk || layoutPage.widgetAt(*m, i) >= 0)
     {
@@ -747,20 +741,24 @@ void Editor::refreshInspector()
   auto m = model();
   if(!m)
   {
+    m_inspector->setVideo(nullptr);
     m_inspector->showMessage({});
     return;
   }
   const auto& page = m_settings.layout.pages[m_page];
-  if(const int i = page.widgetAt(*m, m_selected); i >= 0)
+  const int index = page.widgetAt(*m, m_selected);
+  const auto* widget = index >= 0 ? &page.widgets[index] : nullptr;
+  m_inspector->setVideo(widget && widget->video() ? widget : nullptr);
+  if(widget && !widget->video())
   {
-    m_inspector->showWidget(page.widgets[i], pageNames());
+    m_inspector->showWidget(*widget, pageNames());
     return;
   }
   const auto pages = pageNames();
   if(m_selected >= 0 && m_selected < m->keyCount())
   {
     m_inspector->showButton(
-        tr("Key %1").arg(m_selected + 1),
+        (widget ? tr("Video tile on key %1") : tr("Key %1")).arg(m_selected + 1),
         page.buttons[m_selected], pages,
         deckPath(pages.value(m_page) + QStringLiteral("/key") + QString::number(m_selected + 1)));
   }
@@ -768,7 +766,7 @@ void Editor::refreshInspector()
   {
     const int d = m_selected - m->keyCount();
     m_inspector->showDial(
-        tr("Dial %1").arg(d + 1), page.dials[d], pages,
+        (widget ? tr("Video strip on dial %1") : tr("Dial %1")).arg(d + 1), page.dials[d], pages,
         deckPath(pages.value(m_page) + QStringLiteral("/dial") + QString::number(d + 1)));
   }
   else
@@ -835,7 +833,7 @@ void Editor::setButton(int key, const Button& b)
   if(m_page >= int(l.pages.size()) || key < 0 || key >= int(l.pages[m_page].buttons.size()))
     return;
   auto& page = l.pages[m_page];
-  if(const int i = page.widgetAt(*model(), key); i >= 0)
+  if(const int i = page.widgetAt(*model(), key); i >= 0 && !page.widgets[i].video())
     page.widgets.erase(page.widgets.begin() + i);
   page.buttons[key] = b;
   commit(l);

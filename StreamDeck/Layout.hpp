@@ -173,7 +173,9 @@ struct RemoteWidget
   {
     return type == AxisX ? 0 : type == AxisY ? 1 : type == AxisZ ? 2 : -1;
   }
-  bool dial() const noexcept { return type == Encoder || type == Scrub; }
+  bool video() const noexcept { return type == Video || type == VideoStrip; }
+  bool dial() const noexcept { return type == Encoder || type == Scrub || type == VideoStrip; }
+  bool fits(const Model& model) const noexcept;
   bool pageLink() const noexcept { return type == GoToPage || type == Shift; }
   bool readOnly() const noexcept;
   int height() const noexcept
@@ -191,7 +193,6 @@ struct RemoteWidget
 struct Page
 {
   QString name;
-  bool texture{};
   std::vector<Button> buttons;
   std::vector<Dial> dials;
   std::vector<RemoteWidget> widgets;
@@ -226,7 +227,7 @@ QJsonObject pagePresetToJson(const Page& page, const Model& model);
 std::optional<Page> pagePresetFromJson(const QJsonObject& obj, const Model& model);
 
 QJsonObject toJson(const Layout& l);
-Layout layoutFromJson(const QJsonObject& obj);
+Layout layoutFromJson(const QJsonObject& obj, const Model& model);
 
 //! A path under the deck's root: valid names, separated by slashes.
 QString deckPath(const QString& s);

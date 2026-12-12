@@ -25,6 +25,13 @@ struct SpecificSettings
            && productId == o.productId && rate == o.rate;
   }
 };
+
+inline const Model& modelFor(const SpecificSettings& s)
+{
+  if(auto m = findModel(uint16_t(s.vendorId), uint16_t(s.productId)))
+    return *m;
+  return *findModel(elgato_vendor_id, 0x0080);
+}
 }
 
 Q_DECLARE_METATYPE(StreamDeck::SpecificSettings)
