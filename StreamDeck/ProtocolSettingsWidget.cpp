@@ -6,6 +6,7 @@
 #include <ossia/protocols/hid/hid_device.hpp>
 
 #include <StreamDeck/Deck.hpp>
+#include <StreamDeck/Editor/ClickInterval.hpp>
 #include <StreamDeck/Model.hpp>
 #include <StreamDeck/ProtocolFactory.hpp>
 #include <StreamDeck/SpecificSettings.hpp>
@@ -39,14 +40,11 @@ ProtocolSettingsWidget::ProtocolSettingsWidget(QWidget* parent)
   row->addWidget(m_decks, 1);
   row->addWidget(refresh);
 
-  m_mode = new QComboBox{this};
-  m_mode->addItem(tr("Buttons"), int(SpecificSettings::Buttons));
-  m_mode->addItem(tr("Remote control"), int(SpecificSettings::RemoteControl));
-
   m_brightness = new QSpinBox{this};
   m_brightness->setRange(0, 100);
   m_brightness->setSuffix(" %");
   m_brightness->setValue(70);
+  m_clickInterval = makeClickIntervalSpinBox(this);
 
   m_rate = new QDoubleSpinBox{this};
   m_rate->setRange(1., 60.);
@@ -60,8 +58,8 @@ ProtocolSettingsWidget::ProtocolSettingsWidget(QWidget* parent)
   auto layout = new QFormLayout;
   layout->addRow(tr("Name"), m_name);
   layout->addRow(tr("Device"), row);
-  layout->addRow(tr("Mode"), m_mode);
   layout->addRow(tr("Brightness"), m_brightness);
+  layout->addRow(tr("Double-click interval"), m_clickInterval);
   layout->addRow(tr("Texture rate"), m_rate);
   layout->addRow(m_details);
   setLayout(layout);
@@ -173,8 +171,8 @@ Device::DeviceSettings ProtocolSettingsWidget::getSettings() const
   s.name = m_name->text();
   s.protocol = ProtocolFactory::static_concreteKey();
   auto set = s.deviceSpecificSettings.value<SpecificSettings>();
-  set.mode = m_mode->currentData().toInt();
   set.brightness = m_brightness->value();
+  set.layout.doubleClickIntervalMs = m_clickInterval->value();
   set.rate = m_rate->value();
   s.deviceSpecificSettings = QVariant::fromValue(set);
   return s;
@@ -185,8 +183,8 @@ void ProtocolSettingsWidget::setSettings(const Device::DeviceSettings& settings)
   m_settings = settings;
   m_name->setText(settings.name);
   const auto set = settings.deviceSpecificSettings.value<SpecificSettings>();
-  m_mode->setCurrentIndex(std::max(0, m_mode->findData(set.mode)));
   m_brightness->setValue(set.brightness);
+  m_clickInterval->setValue(set.layout.doubleClickIntervalMs);
   m_rate->setValue(set.rate);
   rescan();
 }

@@ -1,17 +1,10 @@
 #pragma once
-#include <RemoteControl/RemoteControlProvider.hpp>
-
-#include <ossia/network/value/value.hpp>
-
-#include <QObject>
-
-#include <memory>
-#include <vector>
-
-namespace score
-{
-struct DocumentContext;
-}
+#include "AudioWidgets.hpp"
+#include "DeviceTreeWidgets.hpp"
+#include "ParameterBank.hpp"
+#include "PlaybackWidgets.hpp"
+#include "PresetWidgets.hpp"
+#include "StudioWidgets.hpp"
 
 namespace StreamDeck
 {
@@ -21,53 +14,27 @@ class RemoteControl final : public QObject
 {
 public:
   RemoteControl(const score::DocumentContext& doc, Engine& engine);
-  ~RemoteControl() override;
-
-  //! Main thread only.
-  void onKey(int key, bool pressed);
-  void onEncoderPress(int encoder, bool pressed);
-  void onEncoderTurn(int encoder, int delta);
+  void pageChanged();
+  void release(int key);
+  void stopJog() { m_playback.stopJog(); }
+  void press(RemoteWidget widget, int row, int delta = 0);
+  Style style(const RemoteWidget& widget, int row, bool pressed, bool live);
+  ParameterBank bank;
 
 private:
-  using Handle = Process::RemoteControlInterface::ControllerHandle;
-  enum class Action
-  {
-    None,
-    Play,
-    Stop,
-    PreviousBank,
-    NextBank,
-    Undo,
-    Redo,
-    Time,
-    Control
-  };
-
-  struct Mapped
-  {
-    Handle handle{};
-    int face{-1};
-    QString name;
-    ossia::value value;
-  };
-
-  void layout();
-  void drawAction(int key, Action a);
-  void drawControl(const Mapped& m, bool highlight = false);
-  void onNameChanged(Handle h, QString name);
-  void onValueChanged(Handle h, ossia::value v);
-  void onTransport(ossia::time_value t);
-  Mapped* find(Handle h);
-
+  void monitor(const RemoteWidget& widget, Style& style);
+  bool pending(const RemoteWidget& w) const;
   const score::DocumentContext& m_doc;
   Engine& m_engine;
-  std::shared_ptr<Process::RemoteControlInterface> m_rc;
-
-  std::vector<Action> m_actions;
-  std::vector<Mapped> m_keyControls;
-  std::vector<Mapped> m_encoderControls;
-  std::vector<int> m_keyToControl;
-  int m_timeKey{-1};
-  QString m_timeText;
+  PlaybackWidgets m_playback;
+  StudioWidgets m_studio;
+  PresetWidgets m_presets;
+  AudioWidgets m_audio;
+  DeviceTreeWidgets m_tree;
+  QElapsedTimer m_confirmation;
+  int m_pendingKey{-1};
+  QElapsedTimer m_cpuTimer;
+  double m_seconds{};
+  QString m_load;
 };
 }

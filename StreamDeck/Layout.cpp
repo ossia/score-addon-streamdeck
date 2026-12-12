@@ -1,4 +1,5 @@
 #include "Layout.hpp"
+#include "Model.hpp"
 
 #include <State/Value.hpp>
 #include <State/ValueConversion.hpp>
@@ -6,6 +7,10 @@
 #include <ossia/network/base/name_validation.hpp>
 
 #include <QJsonArray>
+#include <QObject>
+
+#include <algorithm>
+#include <bitset>
 
 namespace StreamDeck
 {
@@ -21,8 +26,344 @@ void StyleOverride::applyTo(Style& s) const
     s.image = *image;
 }
 
-void Layout::normalize(int keys, int dials)
+namespace
 {
+struct WidgetInfo
+{
+  RemoteWidget::Group group;
+  const char* id;
+  const char* title;
+  const char* description;
+};
+
+constexpr WidgetInfo widgetInfo[]{
+#define DECK_WIDGET(type, group, id, title, help) \
+    {RemoteWidget::group, id, QT_TR_NOOP(title), QT_TR_NOOP(help)},
+#include "RemoteWidgets.inc"
+#undef DECK_WIDGET
+};
+static_assert(std::size(widgetInfo) == RemoteWidget::Count);
+}
+
+RemoteWidget::Group RemoteWidget::group() const noexcept
+{
+  return widgetInfo[type].group;
+}
+
+QString RemoteWidget::category() const
+{
+  static constexpr const char* names[]{
+      QT_TR_NOOP("Controls"), QT_TR_NOOP("Mapping"), QT_TR_NOOP("Selection"),
+      QT_TR_NOOP("Transport"), QT_TR_NOOP("Timeline"), QT_TR_NOOP("Tempo"),
+      QT_TR_NOOP("Scenario"), QT_TR_NOOP("Presets"), QT_TR_NOOP("Mixer"),
+      QT_TR_NOOP("Recording"), QT_TR_NOOP("View"), QT_TR_NOOP("Editing"),
+      QT_TR_NOOP("Deck"), QT_TR_NOOP("Monitoring"), QT_TR_NOOP("Device tree")};
+  static_assert(std::size(names) == DeviceTree + 1);
+  return QObject::tr(names[group()]);
+}
+
+bool RemoteWidget::available() const noexcept
+{
+#if !defined(STREAMDECK_RECORDING)
+  if(group() == Recording || group() == Tempo)
+    return false;
+#endif
+  return true;
+}
+
+bool RemoteWidget::readOnly() const noexcept
+{
+  return group() == Timeline || group() == Monitoring || type == ProcessName
+         || type == LevelMeter || type == Bpm || type == TreePath;
+}
+
+QString RemoteWidget::title() const
+{
+  return QObject::tr(widgetInfo[type].title);
+}
+
+QString RemoteWidget::description() const
+{
+  return QObject::tr(widgetInfo[type].description);
+}
+
+int RemoteWidget::first(const Model& model) const noexcept
+{
+  return dial() ? model.keyCount() + anchor : anchor;
+}
+
+int Page::widgetAt(const Model& model, int face) const noexcept
+{
+  for(int i = 0; i < int(widgets.size()); ++i)
+  {
+    const auto& w = widgets[i];
+    const int delta = face - w.first(model);
+    if(delta >= 0 && delta < w.height() * model.columns && delta % model.columns == 0)
+      return i;
+  }
+  return -1;
+}
+
+bool Page::canDrop(const Model& model, RemoteWidget w, int copying) const
+{
+  if(w.anchor < 0 || w.slot < 0 || w.slot >= RemoteWidget::maxSlots)
+    return false;
+  if(w.dial())
+  {
+    if(w.anchor >= model.encoders || !dials[w.anchor].empty())
+      return false;
+  }
+  else if(w.anchor >= (model.rows - w.height() + 1) * model.columns)
+    return false;
+
+  for(int row = 0; row < w.height(); ++row)
+  {
+    const int face = w.first(model) + row * model.columns;
+    if(face < model.keyCount() && !buttons[face].empty())
+      return false;
+    if(copying >= 0 && widgetAt(model, face) == copying)
+      return false;
+  }
+  return true;
+}
+
+bool Page::canPlace(const Model& model, RemoteWidget w, int moving) const
+{
+  if(!canDrop(model, w))
+    return false;
+  for(int row = 0; row < w.height(); ++row)
+  {
+    const int i = widgetAt(model, w.first(model) + row * model.columns);
+    if(i >= 0 && i != moving)
+      return false;
+  }
+  return true;
+}
+
+bool Page::dropWidget(const Model& model, RemoteWidget w, int moving, int copying)
+{
+  if(!canDrop(model, w, copying))
+    return false;
+  // Replace whole widgets, including the parts outside the drop rectangle.
+  const int first = w.first(model);
+  const int target = widgetAt(model, first);
+  const bool reuse = moving < 0 && copying < 0 && w.hasSlot() && target >= 0
+                     && widgets[target].hasSlot() && widgets[target].group() == w.group();
+  if(reuse)
+    w.slot = widgets[target].slot;
+  if(moving >= 0)
+    widgets.erase(widgets.begin() + moving);
+  for(int row = 0; row < w.height(); ++row)
+    if(const int i = widgetAt(model, first + row * model.columns); i >= 0)
+      widgets.erase(widgets.begin() + i);
+  if(w.hasSlot() && moving < 0 && !reuse)
+    w.slot = nextSlot(w.group());
+  if(w.slot >= RemoteWidget::maxSlots)
+    return false;
+  widgets.push_back(std::move(w));
+  return true;
+}
+
+int Page::nextSlot(RemoteWidget::Group group) const noexcept
+{
+  std::bitset<RemoteWidget::maxSlots> used;
+  for(const auto& w : widgets)
+    if(w.hasSlot() && w.group() == group)
+      used.set(w.slot);
+  for(int i = 0; i < RemoteWidget::maxSlots; ++i)
+    if(!used[i])
+      return i;
+  return RemoteWidget::maxSlots;
+}
+
+Page remotePage(const Model& m)
+{
+  using W = RemoteWidget;
+  Page p;
+  p.name = QObject::tr("Remote control");
+  p.buttons.resize(m.keyCount());
+  p.dials.resize(m.encoders);
+  int slot = 0;
+  for(int i = 0; i < m.encoders; ++i)
+    p.widgets.push_back({W::Encoder, i, slot++});
+
+  // Leave a transport row on larger decks, two columns on two-row decks.
+  const auto type = m.rows >= 4 ? W::Strip : m.rows >= 2 ? W::Pair : W::Compact;
+  const int columns = !m.hasDisplay() ? 0 : m.rows == 2 ? std::max(1, m.columns - 2) : m.columns;
+  for(int i = 0; i < columns; ++i)
+    p.widgets.push_back({type, i, slot++});
+
+  constexpr W::Type actions[]{W::PlayPause, W::Stop, W::PreviousBank, W::NextBank,
+                              W::Position, W::SelectionLock, W::ProcessName};
+  int next = 0;
+  for(int i = 0; i < m.keyCount() && next < int(std::size(actions)); ++i)
+    if(p.widgetAt(m, i) < 0)
+      p.widgets.push_back({actions[next++], i});
+  return p;
+}
+
+std::vector<Page> pagePresets(const Model& m)
+{
+  using W = RemoteWidget;
+  std::vector<Page> pages;
+  if(m.hasDisplay() && m.rows >= 2)
+    pages.push_back(remotePage(m));
+
+  // Fill whole columns, leaving at least two keys to navigate the bank.
+  auto controls = [&](QString name, W::Type type) {
+    const int height = W{type}.height();
+    if(!m.hasDisplay() || height > m.rows || m.keyCount() < height + 2)
+      return;
+    Page p{.name = std::move(name)};
+    const int count = std::min((m.keyCount() - 2) / height, m.rows / height * m.columns);
+    for(int slot = 0; slot < count; ++slot)
+    {
+      const int anchor = slot / m.columns * height * m.columns + slot % m.columns;
+      p.widgets.push_back({type, anchor, slot});
+    }
+    for(int i = 0; i < m.encoders; ++i)
+      p.widgets.push_back({W::Encoder, i, count + i});
+    constexpr W::Type navigation[]{W::PreviousBank, W::NextBank, W::SelectionLock,
+                                   W::ProcessName};
+    int next = 0;
+    for(int k = 0; k < m.keyCount() && next < std::ssize(navigation); ++k)
+      if(p.widgetAt(m, k) < 0)
+        p.widgets.push_back({navigation[next++], k});
+    pages.push_back(std::move(p));
+  };
+  controls(QObject::tr("Controls (1 key)"), W::Compact);
+  controls(QObject::tr("Controls (2 keys)"), W::Pair);
+  controls(QObject::tr("Controls (3 keys)"), W::Strip);
+
+  if(m.hasDisplay() && m.keyCount() >= 6)
+  {
+    auto tree = [&](QString name, bool edit) {
+      Page p{.name = std::move(name)};
+      const int spare = m.keyCount() - (edit ? 5 : 3);
+      const bool path = spare >= 3;
+      const bool root = spare >= 5;
+      const int entries = spare - int(path) - int(root);
+      for(int i = 0; i < entries; ++i)
+        p.widgets.push_back({W::TreeEntry, i, i});
+      int k = entries;
+      if(path)
+        p.widgets.push_back({W::TreePath, k++});
+      if(root)
+        p.widgets.push_back({W::TreeRoot, k++});
+      const bool parentFirst = edit && k % m.columns == m.columns - 1;
+      if(parentFirst)
+        p.widgets.push_back({W::TreeUp, k++});
+      if(edit)
+      {
+        p.widgets.push_back({W::TreeDecrease, k++});
+        p.widgets.push_back({W::TreeIncrease, k++});
+      }
+      if(!parentFirst)
+        p.widgets.push_back({W::TreeUp, k++});
+      p.widgets.push_back({W::TreePrevious, k++});
+      p.widgets.push_back({W::TreeNext, k});
+      pages.push_back(std::move(p));
+    };
+    tree(QObject::tr("Browse devices"), false);
+    tree(QObject::tr("Device controls"), true);
+  }
+
+  // The first actions are the ones to keep on smaller decks.
+  // Keep paired actions together, even if only one key remains.
+  using Group = std::initializer_list<W>;
+  auto actions = [&](QString name, std::initializer_list<Group> groups) {
+    Page p{.name = std::move(name)};
+    for(auto group : groups)
+    {
+      const auto& first = *group.begin();
+      if(!first.available() || (!m.hasDisplay() && (first.readOnly() || first.type == W::Morph)))
+        continue;
+      if(first.dial())
+      {
+        if(m.encoders)
+          p.widgets.push_back(first);
+        continue;
+      }
+
+      // Prefer adjacent keys in a row. On a Mini the last pair can share a column.
+      const int n = group.size();
+      auto space = [&](int stride) {
+        for(int k = 0; k + (n - 1) * stride < m.keyCount(); ++k)
+        {
+          if(stride == 1 && k % m.columns + n > m.columns)
+            continue;
+          int i = 0;
+          while(i < n && p.widgetAt(m, k + i * stride) < 0)
+            ++i;
+          if(i == n)
+            return k;
+        }
+        return -1;
+      };
+      int stride = 1;
+      int key = space(stride);
+      if(key < 0 && n > 1)
+      {
+        stride = m.columns;
+        key = space(stride);
+      }
+      if(key < 0)
+        continue;
+      for(auto w : group)
+      {
+        w.anchor = key;
+        key += stride;
+        p.widgets.push_back(std::move(w));
+      }
+    }
+    if(!p.widgets.empty())
+      pages.push_back(std::move(p));
+  };
+  actions(QObject::tr("Transport"), {
+      {{W::PlayPause}}, {{W::Stop}}, {{W::Restart}}, {{W::JogBack}, {W::JogForward}},
+      {{W::Position}}, {{W::Rewind}, {W::FastForward}}, {{W::Remaining}}, {{W::Progress}},
+      {{W::BarsBeats}}, {{W::Timecode}}, {{W::CurrentInterval}}, {{W::Scrub}}});
+  actions(QObject::tr("Tempo"), {
+      {{W::TapTempo}}, {{W::TempoDown}, {W::TempoUp}}, {{W::Bpm}}, {{W::Metronome}}});
+  actions(QObject::tr("Cues and intervals"), {
+      {{W::PreviousCue}, {W::TriggerEvent}, {W::NextCue}}, {{W::LaunchInterval}, {W::StopInterval}},
+      {{W::ActivateState}}, {{W::CurrentInterval}}, {{W::Position}}, {{W::ParentInterval}}, {{W::Stop}}});
+  actions(QObject::tr("Mixer"), {
+      {{W::GainDown}, {W::Mute}, {W::GainUp}}, {{W::PanLeft}, {W::PanRight}},
+      {{W::LevelMeter}}, {{W::GainReset}}, {{W::ProcessName}},
+      {{W::PreviousProcess}, {W::NextProcess}}, {{W::SelectionLock}}});
+  actions(QObject::tr("Recording"), {
+      {{W::Arm}}, {{W::Record}}, {{W::Capture}}, {{W::PunchIn}, {W::PunchOut}},
+      {{W::RecordAutomation}}, {{W::Metronome}}});
+  actions(QObject::tr("Process presets"), {
+      {{W::PreviousPreset}, {W::NextPreset}}, {{W::SavePreset}, {W::RecallPreset}},
+      {{W::SavePreset, 0, 0, 1}, {W::RecallPreset, 0, 0, 1}},
+      {{W::ProcessName}}, {{W::Morph}}, {{W::ResetAll}}, {{W::Randomize}},
+      {{W::Morph, 0, 0, 25}, {W::Morph, 0, 0, 75}}});
+  actions(QObject::tr("Editing"), {
+      {{W::Undo}, {W::Redo}}, {{W::Save}}, {{W::Copy}, {W::Paste}}, {{W::Duplicate}}, {{W::Delete}}});
+  if(m.keyCount() >= 6 && m.keyCount() < 9)
+  {
+    actions(QObject::tr("View"), {
+        {{W::ZoomOut}, {W::ZoomIn}}, {{W::FitDocument}}, {{W::FocusSelection}}, {{W::SwitchView}}});
+    actions(QObject::tr("Pan and zoom"), {
+        {{W::ScrollLeft}, {W::ScrollRight}}, {{W::ScrollUp}, {W::ScrollDown}},
+        {{W::ZoomOut}, {W::ZoomIn}}});
+  }
+  else
+    actions(QObject::tr("View"), {
+        {{W::ZoomOut}, {W::ZoomIn}}, {{W::FitDocument}}, {{W::FocusSelection}}, {{W::SwitchView}},
+        {{W::ScrollLeft}, {W::ScrollRight}}, {{W::ScrollUp}, {W::ScrollDown}}});
+  actions(QObject::tr("Monitoring"), {
+      {{W::Cpu}}, {{W::Dropouts}}, {{W::DeviceStatus}}, {{W::FrameRate}}, {{W::LevelMeter}},
+      {{W::CurrentInterval}}, {{W::Position}}, {{W::Progress}}});
+  return pages;
+}
+
+void Layout::normalize(const Model& model)
+{
+  const int keys = model.keyCount();
+  const int dials = model.encoders;
   if(pages.empty())
     pages.push_back({.name = QStringLiteral("Page 1")});
   for(auto& p : pages)
@@ -31,6 +372,20 @@ void Layout::normalize(int keys, int dials)
       p.buttons.resize(keys);
     if(int(p.dials.size()) < dials)
       p.dials.resize(dials);
+    // First valid placement wins. Never hide an existing button or dial.
+    if(!p.widgets.empty())
+    {
+      auto widgets = std::move(p.widgets);
+      p.widgets.clear();
+      p.widgets.reserve(widgets.size());
+      for(auto& w : widgets)
+      {
+        if(w.pageLink())
+          w.option = std::clamp(w.option, 0, int(pages.size()) - 1);
+        if(p.canPlace(model, w))
+          p.widgets.push_back(std::move(w));
+      }
+    }
   }
 }
 
@@ -344,73 +699,221 @@ Dial dialFromJson(const QJsonObject& o)
   d.style = styleFromJson(o["style"].toObject());
   return d;
 }
+
+QJsonObject pageToJson(const Page& p)
+{
+  QJsonObject po;
+  po["name"] = p.name;
+  if(p.texture)
+    po["texture"] = true;
+
+  QJsonObject buttons;
+  for(std::size_t i = 0; i < p.buttons.size(); i++)
+    if(!p.buttons[i].empty())
+      buttons[QString::number(i + 1)] = toJson(p.buttons[i]);
+  if(!buttons.isEmpty())
+    po["buttons"] = buttons;
+
+  QJsonObject dials;
+  for(std::size_t i = 0; i < p.dials.size(); i++)
+    if(!p.dials[i].empty())
+      dials[QString::number(i + 1)] = toJson(p.dials[i]);
+  if(!dials.isEmpty())
+    po["dials"] = dials;
+
+  if(!p.widgets.empty())
+  {
+    QJsonArray widgets;
+    for(const auto& w : p.widgets)
+    {
+      QJsonObject item;
+      item["type"] = widgetInfo[w.type].id;
+      item["anchor"] = w.anchor + 1;
+      if(w.hasSlot())
+        item["slot"] = w.slot + 1;
+      if(w.type == RemoteWidget::Morph)
+      {
+        item["source"] = w.morphSource + 1;
+        item["destination"] = w.morphDestination + 1;
+      }
+      const RemoteWidget defaults{w.type};
+      if(w.option != defaults.option)
+        item["option"] = w.option;
+      if(w.confirm != defaults.confirm)
+        item["confirm"] = w.confirm;
+      if(!w.device.isEmpty())
+        item["device"] = w.device;
+      widgets.push_back(item);
+    }
+    po["widgets"] = widgets;
+  }
+  return po;
+}
+
+Page pageFromJson(const QJsonObject& po)
+{
+  Page p;
+  p.name = po["name"].toString();
+  p.texture = po["texture"].toBool();
+
+  const auto buttons = po["buttons"].toObject();
+  for(auto it = buttons.begin(); it != buttons.end(); ++it)
+  {
+    const int index = it.key().toInt();
+    if(index < 1 || index > 256)
+      continue;
+    const int idx = index - 1;
+    if(int(p.buttons.size()) <= idx)
+      p.buttons.resize(idx + 1);
+    p.buttons[idx] = buttonFromJson(it.value().toObject());
+  }
+
+  const auto dials = po["dials"].toObject();
+  for(auto it = dials.begin(); it != dials.end(); ++it)
+  {
+    const int index = it.key().toInt();
+    if(index < 1 || index > 16)
+      continue;
+    const int idx = index - 1;
+    if(int(p.dials.size()) <= idx)
+      p.dials.resize(idx + 1);
+    p.dials[idx] = dialFromJson(it.value().toObject());
+  }
+
+  for(const auto& entry : po["widgets"].toArray())
+  {
+    const auto item = entry.toObject();
+    const auto type = item["type"].toString();
+    const int anchor = item["anchor"].toInt();
+    const int slot = item["slot"].toInt(1);
+    if(anchor < 1 || anchor > 256 || slot < 1 || slot > RemoteWidget::maxSlots)
+      continue;
+    for(int i = 0; i < RemoteWidget::Count; ++i)
+      if(type == QLatin1String(widgetInfo[i].id))
+      {
+        RemoteWidget w{RemoteWidget::Type(i), anchor - 1, slot - 1};
+        const int option = item["option"].toInt(w.option);
+        if(w.pageLink())
+          w.option = option;
+        else if(w.type == RemoteWidget::Timecode)
+          w.option = std::clamp(option, 1, 120);
+        else if(w.type == RemoteWidget::Absolute || w.type == RemoteWidget::Morph)
+        {
+          w.option = std::clamp(option, 0, 100);
+          if(w.type == RemoteWidget::Morph)
+          {
+            w.morphSource = std::clamp(item["source"].toInt(1), 1, w.presetSlots) - 1;
+            w.morphDestination = std::clamp(item["destination"].toInt(2), 1, w.presetSlots) - 1;
+          }
+        }
+        else if(w.type == RemoteWidget::SavePreset || w.type == RemoteWidget::RecallPreset)
+          w.option = std::clamp(option, 0, w.presetSlots - 1);
+        if(!w.readOnly() && !w.dial() && !w.mapped() && w.type != RemoteWidget::Shift)
+          w.confirm = item["confirm"].toBool(w.confirm);
+        if(w.type == RemoteWidget::FrameRate || w.type == RemoteWidget::DeviceStatus)
+          w.device = item["device"].toString();
+        p.widgets.push_back(std::move(w));
+        break;
+      }
+  }
+  return p;
+}
 }
 
 QJsonObject toJson(const Layout& l)
 {
   QJsonArray pages;
   for(const auto& p : l.pages)
-  {
-    QJsonObject po;
-    po["name"] = p.name;
-    if(p.texture)
-      po["texture"] = true;
-
-    QJsonObject buttons;
-    for(std::size_t i = 0; i < p.buttons.size(); i++)
-      if(!p.buttons[i].empty())
-        buttons[QString::number(i + 1)] = toJson(p.buttons[i]);
-    if(!buttons.isEmpty())
-      po["buttons"] = buttons;
-
-    QJsonObject dials;
-    for(std::size_t i = 0; i < p.dials.size(); i++)
-      if(!p.dials[i].empty())
-        dials[QString::number(i + 1)] = toJson(p.dials[i]);
-    if(!dials.isEmpty())
-      po["dials"] = dials;
-
-    pages.append(po);
-  }
+    pages.append(pageToJson(p));
   QJsonObject o;
   o["pages"] = pages;
+  o["doubleClickIntervalMs"] = l.doubleClickIntervalMs;
   return o;
 }
 
 Layout layoutFromJson(const QJsonObject& obj)
 {
   Layout l;
+  l.doubleClickIntervalMs = std::clamp(
+      obj["doubleClickIntervalMs"].toInt(l.doubleClickIntervalMs), 0,
+      Layout::maxDoubleClickIntervalMs);
   for(const auto& v : obj["pages"].toArray())
-  {
-    const auto po = v.toObject();
-    Page p;
-    p.name = po["name"].toString();
-    p.texture = po["texture"].toBool();
-
-    const auto buttons = po["buttons"].toObject();
-    for(auto it = buttons.begin(); it != buttons.end(); ++it)
-    {
-      const int idx = it.key().toInt() - 1;
-      if(idx < 0 || idx >= 256)
-        continue;
-      if(int(p.buttons.size()) <= idx)
-        p.buttons.resize(idx + 1);
-      p.buttons[idx] = buttonFromJson(it.value().toObject());
-    }
-
-    const auto dials = po["dials"].toObject();
-    for(auto it = dials.begin(); it != dials.end(); ++it)
-    {
-      const int idx = it.key().toInt() - 1;
-      if(idx < 0 || idx >= 16)
-        continue;
-      if(int(p.dials.size()) <= idx)
-        p.dials.resize(idx + 1);
-      p.dials[idx] = dialFromJson(it.value().toObject());
-    }
-
-    l.pages.push_back(std::move(p));
-  }
+    l.pages.push_back(pageFromJson(v.toObject()));
   return l;
+}
+
+QJsonObject pagePresetToJson(const Page& page, const Model& model)
+{
+  return {{"version", 1}, {"columns", model.columns}, {"page", pageToJson(page)}};
+}
+
+std::optional<Page> pagePresetFromJson(const QJsonObject& obj, const Model& model)
+{
+  const int columns = obj["columns"].toInt();
+  const auto json = obj["page"].toObject();
+  if(obj["version"].toInt() != 1 || columns <= 0 || !json["name"].isString())
+    return {};
+
+  // Unlike opening a document, inserting a preset must not silently drop keys.
+  auto page = pageFromJson(json);
+  if(std::ssize(page.dials) > model.encoders
+     || std::ssize(page.widgets) != json["widgets"].toArray().size()
+     || (json.contains("widgets") && !json["widgets"].isArray()))
+    return {};
+
+  auto validFaces = [](const QJsonValue& value, int count) {
+    if(value.isUndefined())
+      return true;
+    if(!value.isObject())
+      return false;
+    const auto faces = value.toObject();
+    for(auto it = faces.begin(); it != faces.end(); ++it)
+    {
+      const int index = it.key().toInt();
+      if(index < 1 || index > count || !it.value().isObject())
+        return false;
+    }
+    return true;
+  };
+  if(!validFaces(json["buttons"], page.buttons.size())
+     || !validFaces(json["dials"], page.dials.size()))
+    return {};
+
+  auto key = [&](int i) {
+    const int row = i / columns, col = i % columns;
+    return row < model.rows && col < model.columns ? row * model.columns + col : -1;
+  };
+  if(columns != model.columns)
+  {
+    auto buttons = std::move(page.buttons);
+    page.buttons.resize(model.keyCount());
+    for(int i = 0; i < std::ssize(buttons); ++i)
+    {
+      if(buttons[i].empty())
+        continue;
+      const int dst = key(i);
+      if(dst < 0)
+        return {};
+      page.buttons[dst] = std::move(buttons[i]);
+    }
+  }
+  else if(std::ssize(page.buttons) > model.keyCount())
+    return {};
+  else
+    page.buttons.resize(model.keyCount());
+
+  page.dials.resize(model.encoders);
+  auto widgets = std::move(page.widgets);
+  page.widgets.clear();
+  page.widgets.reserve(widgets.size());
+  for(auto& w : widgets)
+  {
+    if(!w.dial())
+      w.anchor = key(w.anchor);
+    if(!w.available() || !page.canPlace(model, w))
+      return {};
+    page.widgets.push_back(std::move(w));
+  }
+  return page;
 }
 }

@@ -3,9 +3,12 @@
 #include <State/Address.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Library/LibrarySettings.hpp>
+#include <Library/PresetFile.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/MessageBox.hpp>
 
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -14,6 +17,7 @@
 #include <StreamDeck/Deck.hpp>
 #include <StreamDeck/Device.hpp>
 #include <StreamDeck/Editor/ButtonEditor.hpp>
+#include <StreamDeck/Editor/ClickInterval.hpp>
 #include <StreamDeck/Editor/DeckView.hpp>
 #include <StreamDeck/Engine.hpp>
 #include <StreamDeck/FrameSink.hpp>
@@ -22,15 +26,22 @@
 #include <QGridLayout>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDir>
+#include <QFile>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -41,10 +52,39 @@ namespace StreamDeck
 {
 namespace
 {
+QDir presetDirectory(const score::DocumentContext& ctx)
+{
+  const auto& library = ctx.app.settings<Library::Settings::Model>();
+  return QDir{library.getUserPresetsPath() + QStringLiteral("/StreamDeck")};
+}
+
 bool sameSettings(const SpecificSettings& a, const SpecificSettings& b)
 {
-  return a.sameDeck(b) && a.mode == b.mode && a.brightness == b.brightness
-         && a.layout == b.layout;
+  return a.sameDeck(b) && a.brightness == b.brightness && a.layout == b.layout;
+}
+
+Style reservedStyle(const RemoteWidget& w, int row)
+{
+  Style s;
+  s.background = QColor{0x25, 0x39, 0x52};
+  if(w.type == RemoteWidget::TreeEntry)
+    s.text = QObject::tr("Entry %1").arg(w.slot + 1);
+  else if(w.mapped())
+  {
+    s.text = w.axis() >= 0 ? QStringLiteral("%1 %2").arg(QChar("XYZ"[w.axis()])).arg(w.slot + 1)
+                           : QObject::tr("Control %1").arg(w.slot + 1);
+    if(w.height() > 1 && (row == 0 || row == w.height() - 1))
+    {
+      if(w.type == RemoteWidget::Strip)
+        s.text = row == 0 ? QStringLiteral("+") : QStringLiteral("−");
+      else
+        s.text.prepend(row == 0 ? QStringLiteral("+\n") : QStringLiteral("−\n"));
+      s.background = row == 0 ? QColor{0x16, 0x49, 0x46} : QColor{0x53, 0x2f, 0x43};
+    }
+  }
+  else
+    s.text = w.title();
+  return s;
 }
 
 QString lastSegment(const QString& address)
@@ -159,9 +199,16 @@ void Editor::build()
   m_status = new QLabel{this};
   top->addWidget(m_status, 1);
 
-  m_test = new QPushButton{tr("Try it"), this};
+  m_test = new QPushButton{tr("Test keys"), this};
   m_test->setCheckable(true);
+  m_test->setToolTip(tr("Run actions by clicking the preview. Right-click to edit a key."));
+  m_test->setStyleSheet(QStringLiteral(
+      "QPushButton:checked { background: #176554; color: white; font-weight: bold; }"));
   top->addWidget(m_test);
+  top->addSpacing(12);
+  top->addWidget(new QLabel{tr("Double-click interval"), this});
+  m_clickInterval = makeClickIntervalSpinBox(this);
+  top->addWidget(m_clickInterval);
   top->addSpacing(12);
   top->addWidget(new QLabel{tr("Brightness"), this});
   m_brightness = new QSlider{Qt::Horizontal, this};
@@ -220,6 +267,44 @@ void Editor::build()
   m_pageTexture->setToolTip(tr("The keys show the texture sent to the device"));
   pagesLay->addWidget(m_pageTexture);
 
+  m_tabs = new QTabWidget{pagesPane};
+  pagesLay->addWidget(m_tabs, 2);
+  auto widgets = new QWidget{m_tabs};
+  auto widgetLayout = new QVBoxLayout{widgets};
+  widgetLayout->setContentsMargins(3, 3, 3, 3);
+  auto filter = new QLineEdit{widgets};
+  filter->setPlaceholderText(tr("Find widgets…"));
+  filter->setClearButtonEnabled(true);
+  widgetLayout->addWidget(filter);
+  m_palette = new WidgetPalette{widgets};
+  connect(filter, &QLineEdit::textChanged, m_palette, &WidgetPalette::filter);
+  widgetLayout->addWidget(m_palette);
+  m_tabs->addTab(widgets, tr("Widgets"));
+  connect(m_palette, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+    if(auto m = model(); m && m_selected >= 0)
+    {
+      if(!item->data(Qt::UserRole).isValid())
+        return;
+      const RemoteWidget w{RemoteWidget::Type(item->data(Qt::UserRole).toInt())};
+      placeWidget(w.type, m_selected - (w.dial() ? m->keyCount() : 0), -1);
+    }
+  });
+
+  auto presets = new QWidget{m_tabs};
+  auto presetLayout = new QVBoxLayout{presets};
+  presetLayout->setContentsMargins(3, 3, 3, 3);
+  m_presetList = new QListWidget{presets};
+  presetLayout->addWidget(m_presetList);
+  auto addPreset = new QPushButton{tr("Add as new page"), presets};
+  presetLayout->addWidget(addPreset);
+  auto savePreset = new QPushButton{tr("Save current page…"), presets};
+  presetLayout->addWidget(savePreset);
+  m_tabs->addTab(presets, tr("Page presets"));
+  connect(m_presetList, &QListWidget::itemDoubleClicked, addPreset, &QPushButton::click);
+  connect(addPreset, &QPushButton::clicked, this, &Editor::addPresetPage);
+  connect(savePreset, &QPushButton::clicked, this, &Editor::savePagePreset);
+  connect(m_tabs, &QTabWidget::currentChanged, this, &Editor::refreshPresets);
+
   m_view = new DeckView{split};
 
   split->addWidget(pagesPane);
@@ -235,10 +320,14 @@ void Editor::build()
     setDevice(dynamic_cast<DeckDevice*>(list.findDevice(m_devices->itemText(i))));
   });
   connect(m_test, &QPushButton::toggled, this, [this](bool t) {
+    m_test->setText(t ? tr("Testing keys: stop") : tr("Test keys"));
     m_view->setTestMode(t);
-    if(t)
-      selectPage(livePage());
-    refreshStatus();
+    refreshFaces();
+  });
+  connect(m_clickInterval, &QSpinBox::valueChanged, this, [this](int ms) {
+    auto s = m_settings;
+    s.layout.doubleClickIntervalMs = ms;
+    commitSettings(s);
   });
   connect(m_brightness, &QSlider::valueChanged, this, [this](int v) {
     if(m_device && m_device->engine())
@@ -276,6 +365,7 @@ void Editor::build()
     });
     menu.addSeparator();
     menu.addAction(tr("Duplicate"), this, &Editor::duplicatePage);
+    menu.addAction(tr("Save as page preset…"), this, &Editor::savePagePreset);
     menu.addAction(tr("Move up"), this, [this] { movePage(-1); })
         ->setEnabled(row > 0);
     menu.addAction(tr("Move down"), this, [this] { movePage(1); })
@@ -285,7 +375,9 @@ void Editor::build()
         ->setEnabled(m_pages->count() > 1);
     menu.exec(m_pages->viewport()->mapToGlobal(p));
   });
-  connect(add, &QPushButton::clicked, this, &Editor::addPage);
+  connect(add, &QPushButton::clicked, this, [this] {
+    addPage({.name = tr("Page %1").arg(m_settings.layout.pages.size() + 1)});
+  });
   connect(dup, &QPushButton::clicked, this, &Editor::duplicatePage);
   connect(m_pageRemove, &QPushButton::clicked, this, &Editor::removePage);
   connect(m_pageUp, &QPushButton::clicked, this, [this] { movePage(-1); });
@@ -305,6 +397,7 @@ void Editor::build()
       m_device->engine()->turnDial(d, delta);
   });
   connect(m_view, &DeckView::moveRequested, this, &Editor::onMove);
+  connect(m_view, &DeckView::widgetDropped, this, &Editor::placeWidget);
   connect(m_view, &DeckView::addressDropped, this, &Editor::onAddress);
   connect(m_view, &DeckView::fileDropped, this, &Editor::onImage);
   connect(m_view, &DeckView::contextMenuRequested, this, &Editor::onContextMenu);
@@ -327,9 +420,27 @@ void Editor::setDocument(const score::DocumentContext* ctx)
     m_inspector = new ButtonEditor{*m_ctx};
     m_split->addWidget(m_inspector);
     m_split->setStretchFactor(2, 0);
-    m_split->setSizes({170, 560, 420});
+    m_split->setSizes({200, 560, 390});
     connect(m_inspector, &ButtonEditor::buttonChanged, this, &Editor::onButtonEdited);
     connect(m_inspector, &ButtonEditor::dialChanged, this, &Editor::onDialEdited);
+    connect(m_inspector, &ButtonEditor::removeWidgetRequested, this, &Editor::removeWidget);
+    connect(m_inspector, &ButtonEditor::widgetChanged, this, [this] {
+      if(!model())
+        return;
+      auto l = m_settings.layout;
+      auto& p = l.pages[m_page];
+      if(int i = p.widgetAt(*model(), m_selected); i >= 0)
+      {
+        m_inspector->applyWidgetOptions(p.widgets[i]);
+        commit(l);
+      }
+    });
+
+    auto& lib = m_ctx->app.settings<Library::Settings::Model>();
+    m_documentConnections.push_back(connect(
+        &lib, &Library::Settings::Model::RootPathChanged, this, &Editor::refreshPresets));
+    m_documentConnections.push_back(connect(
+        &lib, &Library::Settings::Model::rescanLibrary, this, &Editor::refreshPresets));
 
     auto& list = m_ctx->plugin<Explorer::DeviceDocumentPlugin>().list();
     auto rescan = [this] { QTimer::singleShot(0, this, &Editor::rescanDevices); };
@@ -385,6 +496,7 @@ void Editor::setDevice(DeckDevice* dev)
     disconnect(c);
   m_deviceConnections.clear();
 
+  m_test->setChecked(false);
   m_device = dev;
   m_selected = -1;
   m_page = 0;
@@ -447,10 +559,18 @@ void Editor::reload()
   {
     m_settings = m_device->specificSettings();
     const auto& m = modelFor(m_settings);
-    m_settings.layout.normalize(m.keyCount(), m.encoders);
+    m_settings.layout.normalize(m);
+    m_palette->setModelGeometry(m);
+    if(m_presetModel != &m)
+    {
+      m_presetModel = &m;
+      m_presets = pagePresets(m);
+      refreshPresets();
+    }
   }
   else
   {
+    m_presetModel = nullptr;
     m_settings = {};
   }
   if(const int live = livePage(); live >= 0)
@@ -462,6 +582,8 @@ void Editor::reload()
   m_view->setModel(model());
   m_view->setSelected(m_selected);
   {
+    QSignalBlocker intervalBlock{m_clickInterval};
+    m_clickInterval->setValue(m_settings.layout.doubleClickIntervalMs);
     QSignalBlocker b{m_brightness};
     m_brightness->setValue(m_settings.brightness);
     m_brightnessValue->setText(QStringLiteral("%1 %").arg(m_settings.brightness));
@@ -490,11 +612,12 @@ QStringList Editor::pageNames() const
 void Editor::refreshStatus()
 {
   const bool hasDevice = bool(m_device);
-  const bool buttons = hasDevice && m_settings.mode == SpecificSettings::Buttons;
+  m_tabs->setEnabled(hasDevice);
   m_body->setVisible(hasDevice);
   m_empty->setVisible(!hasDevice);
-  m_test->setEnabled(hasDevice);
+  m_test->setEnabled(hasDevice && m_device->engine());
   m_brightness->setEnabled(hasDevice);
+  m_clickInterval->setEnabled(hasDevice);
   m_devices->setEnabled(m_devices->count() > 1);
 
   if(!m_ctx)
@@ -513,8 +636,6 @@ void Editor::refreshStatus()
   const auto& m = modelFor(m_settings);
   QString txt = QString::fromUtf8(m.name.data(), m.name.size());
   txt += m_device->hardwareConnected() ? tr(", connected") : tr(", not connected");
-  if(!buttons)
-    txt += tr(", remote control mode");
   m_status->setText(txt);
 }
 
@@ -547,6 +668,7 @@ void Editor::refreshPages()
   m_pageRemove->setEnabled(n > 1);
   QSignalBlocker b{m_pageTexture};
   m_pageTexture->setChecked(m_page < n && m_settings.layout.pages[m_page].texture);
+  m_view->setPage(m_page < n ? &m_settings.layout.pages[m_page] : nullptr);
 }
 
 void Editor::refreshFaces()
@@ -561,7 +683,7 @@ void Editor::refreshFaces()
   const bool live = engineOk && engine->page() == page;
 
   QImage frame;
-  if(live && engine->isTexture(0) && m_device->frameSink())
+  if(live && layoutPage.texture && m_device->frameSink())
     frame = m_device->frameSink()->lastFrame();
 
   const int n = faceCount();
@@ -571,13 +693,22 @@ void Editor::refreshFaces()
     QSize size = m->hasDisplay() ? faceSize(*m, i) : QSize{};
     if(size.isEmpty())
       size = {72, 72};
-    if(live && !frame.isNull() && frame.size() == canvasSize(*m))
+    if(live && engine->isTexture(i) && !frame.isNull() && frame.size() == canvasSize(*m))
     {
       faces[i] = frame.copy(tileRect(*m, i)).scaled(size);
     }
-    else if(engineOk)
+    else if(engineOk || layoutPage.widgetAt(*m, i) >= 0)
     {
-      faces[i] = renderStyle(engine->preview(page, i), size, m_images);
+      auto s = engineOk ? engine->preview(page, i) : Style{};
+      if(s.text.isEmpty() && !m_test->isChecked())
+      {
+        if(const int index = layoutPage.widgetAt(*m, i); index >= 0)
+        {
+          const auto& w = layoutPage.widgets[index];
+          s = reservedStyle(w, (i - w.first(*m)) / m->columns);
+        }
+      }
+      faces[i] = renderStyle(s, size, m_images);
     }
     else if(i < m->keyCount())
     {
@@ -614,13 +745,12 @@ void Editor::refreshInspector()
     m_inspector->showMessage({});
     return;
   }
-  if(m_settings.mode == SpecificSettings::RemoteControl)
+  const auto& page = m_settings.layout.pages[m_page];
+  if(const int i = page.widgetAt(*m, m_selected); i >= 0)
   {
-    m_inspector->showMessage(tr("Remote control mode"));
+    m_inspector->showWidget(page.widgets[i], pageNames());
     return;
   }
-
-  const auto& page = m_settings.layout.pages[m_page];
   const auto pages = pageNames();
   if(m_selected >= 0 && m_selected < m->keyCount())
   {
@@ -699,8 +829,42 @@ void Editor::setButton(int key, const Button& b)
   auto l = m_settings.layout;
   if(m_page >= int(l.pages.size()) || key < 0 || key >= int(l.pages[m_page].buttons.size()))
     return;
-  l.pages[m_page].buttons[key] = b;
+  auto& page = l.pages[m_page];
+  if(const int i = page.widgetAt(*model(), key); i >= 0)
+    page.widgets.erase(page.widgets.begin() + i);
+  page.buttons[key] = b;
   commit(l);
+}
+
+void Editor::placeWidget(int type, int anchor, int moving, int copying)
+{
+  auto m = model();
+  if(!m)
+    return;
+  auto l = m_settings.layout;
+  auto& p = l.pages[m_page];
+  const int source = std::max(moving, copying);
+  RemoteWidget w = source >= 0 ? p.widgets[source] : RemoteWidget{RemoteWidget::Type(type)};
+  w.anchor = anchor;
+  if(w.pageLink() && source < 0)
+    w.option = (m_page + 1) % int(l.pages.size());
+  if(!p.dropWidget(*m, w, moving, copying))
+    return;
+  commit(l);
+  selectFace(w.first(*m));
+}
+
+void Editor::removeWidget()
+{
+  if(!model())
+    return;
+  auto l = m_settings.layout;
+  auto& p = l.pages[m_page];
+  if(int i = p.widgetAt(*model(), m_selected); i >= 0)
+  {
+    p.widgets.erase(p.widgets.begin() + i);
+    commit(l);
+  }
 }
 
 void Editor::onMove(int from, int to, bool copy)
@@ -709,6 +873,13 @@ void Editor::onMove(int from, int to, bool copy)
   auto& buttons = l.pages[m_page].buttons;
   if(from < 0 || to < 0 || from >= int(buttons.size()) || to >= int(buttons.size()))
     return;
+  auto& page = l.pages[m_page];
+  if(const int i = page.widgetAt(*model(), to); i >= 0)
+  {
+    if(buttons[from].empty())
+      return;
+    page.widgets.erase(page.widgets.begin() + i);
+  }
   if(copy)
     buttons[to] = buttons[from];
   else
@@ -774,11 +945,43 @@ void Editor::onImage(int key, const QString& path)
 void Editor::onContextMenu(int face, QPoint global)
 {
   auto m = model();
-  if(!m || face < 0 || face >= m->keyCount())
+  if(!m || face < 0 || face >= faceCount())
     return;
   selectFace(face);
 
   QMenu menu;
+  const auto& page = m_settings.layout.pages[m_page];
+  if(page.widgetAt(*m, face) >= 0)
+  {
+    menu.addAction(tr("Remove widget"), this, &Editor::removeWidget);
+    menu.exec(global);
+    return;
+  }
+
+  auto remote = menu.addMenu(tr("Remote widgets"));
+  QMenu* group{};
+  QString category;
+  for(int i = 0; i < RemoteWidget::Count; ++i)
+  {
+    RemoteWidget w{RemoteWidget::Type(i), face};
+    if(w.dial())
+      w.anchor -= m->keyCount();
+    if(!w.available() || !page.canPlace(*m, w))
+      continue;
+    if(category != w.category())
+    {
+      category = w.category();
+      group = remote->addMenu(category);
+    }
+    group->addAction(w.title(), this, [this, w] { placeWidget(w.type, w.anchor, -1); });
+  }
+  remote->setEnabled(!remote->isEmpty());
+  if(face >= m->keyCount())
+  {
+    menu.exec(global);
+    return;
+  }
+  menu.addSeparator();
   auto set = [this, face](Button b) {
     setButton(face, b);
     refreshInspector();
@@ -874,17 +1077,131 @@ void Editor::commitPages(Layout l, const std::vector<int>& newIndexOf, int selec
     }
     for(auto& d : p.dials)
       remap(d.press);
+    for(auto& w : p.widgets)
+      if(w.pageLink() && w.option >= 0 && w.option < int(newIndexOf.size()))
+        w.option = std::max(0, newIndexOf[w.option]);
   }
   commit(l);
   selectPage(select);
 }
 
-void Editor::addPage()
+void Editor::showEvent(QShowEvent* e)
 {
-  auto l = m_settings.layout;
-  const int n = int(l.pages.size());
-  l.pages.push_back({.name = tr("Page %1").arg(n + 1)});
-  commit(l);
+  QWidget::showEvent(e);
+  refreshPresets();
+}
+
+void Editor::refreshPresets()
+{
+  if(!model() || m_tabs->currentWidget() != m_presetList->parentWidget())
+    return;
+
+  const auto previous = m_presetList->currentItem();
+  const auto selected = previous ? previous->text() : QString{};
+  m_presetList->clear();
+
+  // Only parse a file when it is used, so edits outside score take effect too.
+  const auto files = presetDirectory(*m_ctx).entryInfoList(
+      {QStringLiteral("*.json")}, QDir::Files | QDir::NoSymLinks,
+      QDir::Name | QDir::IgnoreCase);
+  for(const auto& file : files)
+  {
+    auto item = new QListWidgetItem{
+        tr("User: %1").arg(file.completeBaseName()), m_presetList};
+    item->setData(Qt::UserRole, file.absoluteFilePath());
+    item->setToolTip(file.absoluteFilePath());
+  }
+  for(int i = 0; i < std::ssize(m_presets); ++i)
+  {
+    const auto& page = m_presets[i];
+    auto item = new QListWidgetItem{page.name, m_presetList};
+    item->setData(Qt::UserRole, i);
+    QStringList titles;
+    for(const auto& widget : page.widgets)
+      titles.push_back(widget.title());
+    item->setToolTip(titles.join(QStringLiteral(", ")));
+  }
+  const auto match = m_presetList->findItems(selected, Qt::MatchExactly);
+  m_presetList->setCurrentRow(match.isEmpty() ? 0 : m_presetList->row(match.front()));
+}
+
+void Editor::savePagePreset()
+{
+  if(!model())
+    return;
+  const auto title = tr("Save as page preset");
+  const auto dir = presetDirectory(*m_ctx);
+  const auto json = pagePresetToJson(m_settings.layout.pages[m_page], *model());
+  auto name = QInputDialog::getText(
+      this, title, tr("Preset name"), QLineEdit::Normal, pageNames().value(m_page)).trimmed();
+  if(name.isEmpty())
+    return;
+  if(name.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+    name.chop(5);
+  if(!Library::isValidForFilename(name))
+  {
+    score::warning(this, title, tr("Choose a valid file name without a folder path."));
+    return;
+  }
+
+  const auto path = dir.absoluteFilePath(name + QStringLiteral(".json"));
+  if(QFileInfo::exists(path)
+     && score::question(this, title, tr("Replace the existing preset “%1”?").arg(name))
+            != QMessageBox::Yes)
+    return;
+
+  if(!dir.mkpath(QStringLiteral(".")) || QFileInfo{path}.isSymLink()
+     || !Library::writePresetData(path, QJsonDocument{json}.toJson()))
+  {
+    score::warning(this, title, tr("Could not save the preset to %1.").arg(path));
+    return;
+  }
+  if(m_tabs->currentWidget() == m_presetList->parentWidget())
+    refreshPresets();
+  else
+    m_tabs->setCurrentWidget(m_presetList->parentWidget());
+  for(int i = 0; i < m_presetList->count(); ++i)
+    if(m_presetList->item(i)->data(Qt::UserRole).toString() == path)
+    {
+      m_presetList->setCurrentRow(i);
+      break;
+    }
+}
+
+void Editor::addPresetPage()
+{
+  const auto* item = m_presetList->currentItem();
+  if(!item || !model())
+    return;
+  const auto source = item->data(Qt::UserRole);
+  if(source.typeId() == QMetaType::Int)
+  {
+    addPage(m_presets[source.toInt()]);
+    return;
+  }
+
+  const auto path = source.toString();
+  QFile file{path};
+  if(!file.open(QIODevice::ReadOnly))
+  {
+    score::warning(this, tr("Page preset"), file.errorString());
+    refreshPresets();
+    return;
+  }
+  const auto json = QJsonDocument::fromJson(file.readAll()).object();
+  if(auto page = pagePresetFromJson(json, *model()))
+    addPage(std::move(*page));
+  else
+    score::warning(this, tr("Page preset"),
+                   tr("This preset is invalid or does not fit this deck:\n%1").arg(path));
+}
+
+void Editor::addPage(Page page)
+{
+  auto s = m_settings;
+  const int n = int(s.layout.pages.size());
+  s.layout.pages.push_back(std::move(page));
+  commitSettings(s);
   selectPage(n);
 }
 

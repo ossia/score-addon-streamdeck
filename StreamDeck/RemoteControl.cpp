@@ -1,328 +1,250 @@
 #include "RemoteControl.hpp"
+#include "Engine.hpp"
 
-#include <score/application/ApplicationContext.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionStack.hpp>
 
-#include <ossia/detail/flicks.hpp>
-#include <ossia/network/value/value_conversion.hpp>
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
 
-#include <StreamDeck/Engine.hpp>
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#else
+#include <ctime>
+#endif
 
 namespace StreamDeck
 {
 namespace
 {
-const QColor actionBackground{0x1d, 0x3a, 0x5f};
-const QColor controlBackground{0x22, 0x22, 0x22};
+using W = RemoteWidget;
 const QColor activeBackground{0x2f, 0x7d, 0x32};
+const QColor inactiveBackground{0x33, 0x33, 0x33};
 
-QString formatValue(const ossia::value& v)
+double cpuSeconds()
 {
-  struct
-  {
-    QString operator()(ossia::impulse) const { return QStringLiteral("●"); }
-    QString operator()(int i) const { return QString::number(i); }
-    QString operator()(float f) const { return QString::number(f, 'f', 2); }
-    QString operator()(bool b) const { return b ? QStringLiteral("on") : QStringLiteral("off"); }
-    QString operator()(const std::string& s) const { return QString::fromStdString(s); }
-    QString operator()(const ossia::vec2f& f) const
-    {
-      return QStringLiteral("%1 %2").arg(f[0], 0, 'f', 2).arg(f[1], 0, 'f', 2);
-    }
-    QString operator()(const ossia::vec3f& f) const
-    {
-      return QStringLiteral("%1 %2 %3")
-          .arg(f[0], 0, 'f', 1)
-          .arg(f[1], 0, 'f', 1)
-          .arg(f[2], 0, 'f', 1);
-    }
-    QString operator()(const ossia::vec4f& f) const { return QStringLiteral("…"); }
-    QString operator()(const std::vector<ossia::value>& l) const
-    {
-      return QStringLiteral("[%1]").arg(l.size());
-    }
-    QString operator()(const ossia::value_map_type& l) const { return QStringLiteral("{…}"); }
-    QString operator()() const { return {}; }
-  } vis;
-  return v.apply(vis);
+#if defined(Q_OS_WIN)
+  // Microsoft's clock() is elapsed wall time, unlike POSIX clock().
+  FILETIME created, exited, kernel, user;
+  if(!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+    return -1.;
+  auto seconds = [](FILETIME t) {
+    return ((uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 1e-7;
+  };
+  return seconds(kernel) + seconds(user);
+#else
+  return double(std::clock()) / CLOCKS_PER_SEC;
+#endif
 }
 }
 
 RemoteControl::RemoteControl(const score::DocumentContext& doc, Engine& engine)
-    : m_doc{doc}
+    : bank{doc}
+    , m_doc{doc}
     , m_engine{engine}
+    , m_playback{doc}
+    , m_studio{doc}
+    , m_presets{doc}
+    , m_audio{doc}
+    , m_tree{doc}
 {
-  auto& providers = score::AppContext().interfaces<Process::RemoteControlProviderList>();
-  if(providers.empty())
+  connect(&doc.selectionStack, &score::SelectionStack::currentSelectionChanged,
+          this, [this] { m_confirmation.invalidate(); });
+}
+
+void RemoteControl::pageChanged()
+{
+  m_audio.hide();
+  bank.resetClicks();
+  m_playback.stopJog();
+  m_confirmation.invalidate();
+  int controls = 0, entries = 0;
+  for(const auto& w : m_engine.layout().pages[m_engine.page()].widgets)
+  {
+    if(w.mapped())
+      controls = std::max(controls, w.slot + 1);
+    if(w.type == W::TreeEntry)
+      entries = std::max(entries, w.slot + 1);
+  }
+  if(controls)
+    bank.resize(controls);
+  if(entries)
+    m_tree.resize(entries);
+}
+
+void RemoteControl::release(int key)
+{
+  m_playback.release(key);
+}
+
+bool RemoteControl::pending(const W& w) const
+{
+  return w.confirm && m_pendingKey == w.anchor && m_confirmation.isValid()
+         && m_confirmation.elapsed() < 2000;
+}
+
+void RemoteControl::press(W w, int row, int delta)
+{
+  const bool accepted = !w.confirm || pending(w);
+  m_confirmation.invalidate();
+  if(!w.available() || w.readOnly() || (w.type == W::Scrub && !delta))
     return;
-  m_rc = providers.begin()->make(doc);
-  if(!m_rc)
+  if(w.group() != W::Deck && m_doc.app.currentDocument() != &m_doc)
     return;
-
-  layout();
-
-  connect(
-      m_rc.get(), &Process::RemoteControlInterface::controlNameChanged, this,
-      &RemoteControl::onNameChanged);
-  connect(
-      m_rc.get(), &Process::RemoteControlInterface::controlValueChanged, this,
-      &RemoteControl::onValueChanged);
-  connect(
-      m_rc.get(), &Process::RemoteControlInterface::transportChanged, this,
-      [this](ossia::time_value t, double, double, double, double) { onTransport(t); });
-}
-
-RemoteControl::~RemoteControl()
-{
-  if(!m_rc)
-    return;
-  auto& providers = score::AppContext().interfaces<Process::RemoteControlProviderList>();
-  if(!providers.empty())
-    providers.begin()->release(m_doc, m_rc);
-}
-
-void RemoteControl::layout()
-{
-  using hint = Process::RemoteControlInterface::ControllerHint;
-  const auto& model = m_engine.model();
-  const int keys = model.keyCount();
-
-  m_actions.assign(keys, Action::Control);
-  if(model.rows > 1 || !model.hasDisplay())
+  if(!accepted)
   {
-    std::vector<Action> transport;
-    if(model.columns >= 8)
-      transport = {Action::Play, Action::Stop, Action::PreviousBank, Action::NextBank,
-                   Action::Undo, Action::Redo, Action::None, Action::Time};
-    else if(model.columns >= 5)
-      transport = {Action::Play, Action::Stop, Action::PreviousBank, Action::NextBank,
-                   Action::Time};
-    else if(model.columns == 4)
-      transport = {Action::Play, Action::Stop, Action::PreviousBank, Action::NextBank};
-    else
-      transport = {Action::Play, Action::Stop, Action::NextBank};
-
-    const int first = (model.rows - 1) * model.columns;
-    for(int i = 0; i < model.columns && i < int(transport.size()); i++)
-      m_actions[first + i] = transport[i];
-    for(int i = transport.size(); i < model.columns; i++)
-      m_actions[first + i] = Action::None;
-  }
-
-  if(model.hasLcd())
-  {
-    const auto handles = m_rc->registerControllerGroup(
-        (hint)(hint::Knob | hint::MapControls), model.encoders);
-    for(int i = 0; i < int(handles.size()); i++)
-      m_encoderControls.push_back({.handle = handles[i], .face = keys + i});
-  }
-
-  const int controlKeys = std::count(m_actions.begin(), m_actions.end(), Action::Control);
-  const auto handles = m_rc->registerControllerGroup(
-      (hint)(hint::Button_Function | hint::MapControls), controlKeys);
-
-  m_keyToControl.assign(keys, -1);
-  int next = 0;
-  for(int i = 0; i < keys; i++)
-  {
-    if(m_actions[i] == Action::Control && next < int(handles.size()))
-    {
-      m_keyToControl[i] = m_keyControls.size();
-      m_keyControls.push_back({.handle = handles[next++], .face = i});
-    }
-    else if(m_actions[i] == Action::Time)
-    {
-      m_timeKey = i;
-    }
-  }
-
-  for(int i = 0; i < m_engine.faceCount(); i++)
-    m_engine.display(i, Style{});
-  for(int i = 0; i < keys; i++)
-    drawAction(i, m_actions[i]);
-  for(auto& c : m_keyControls)
-    drawControl(c);
-  for(auto& c : m_encoderControls)
-    drawControl(c);
-}
-
-void RemoteControl::drawAction(int key, Action a)
-{
-  Style f;
-  f.background = actionBackground;
-  switch(a)
-  {
-    case Action::Play:
-      f.text = QStringLiteral("▶");
-      f.textSize = m_engine.model().keyHeight / 2;
-      break;
-    case Action::Stop:
-      f.text = QStringLiteral("■");
-      f.textSize = m_engine.model().keyHeight / 2;
-      break;
-    case Action::PreviousBank:
-      f.text = QStringLiteral("◀ bank");
-      break;
-    case Action::NextBank:
-      f.text = QStringLiteral("bank ▶");
-      break;
-    case Action::Undo:
-      f.text = QStringLiteral("undo");
-      break;
-    case Action::Redo:
-      f.text = QStringLiteral("redo");
-      break;
-    case Action::Time:
-      f.background = Qt::black;
-      f.text = QStringLiteral("0:00.0");
-      break;
-    case Action::None:
-    case Action::Control:
-      return;
-  }
-  m_engine.display(key, f);
-}
-
-void RemoteControl::drawControl(const Mapped& m, bool highlight)
-{
-  Style f;
-  if(m.name.isEmpty())
-  {
-    m_engine.display(m.face, f);
+    m_pendingKey = w.anchor;
+    m_confirmation.start();
     return;
   }
 
-  const bool on = m.value.target<bool>() && *m.value.target<bool>();
-  f.background = highlight || on ? activeBackground : controlBackground;
-  f.text = m.name + QStringLiteral("\n") + formatValue(m.value);
-  m_engine.display(m.face, f);
-}
-
-RemoteControl::Mapped* RemoteControl::find(Handle h)
-{
-  for(auto& c : m_keyControls)
-    if(c.handle == h)
-      return &c;
-  for(auto& c : m_encoderControls)
-    if(c.handle == h)
-      return &c;
-  return nullptr;
-}
-
-void RemoteControl::onNameChanged(Handle h, QString name)
-{
-  if(auto m = find(h))
+  auto target = bank.process();
+  switch(w.group())
   {
-    m->name = std::move(name);
-    if(m->name.isEmpty())
-      m->value = ossia::value{};
-    drawControl(*m);
-  }
-}
-
-void RemoteControl::onValueChanged(Handle h, ossia::value v)
-{
-  if(auto m = find(h))
-  {
-    m->value = std::move(v);
-    drawControl(*m);
-  }
-}
-
-void RemoteControl::onTransport(ossia::time_value t)
-{
-  if(m_timeKey < 0)
-    return;
-  const double secs = double(t.impl) / ossia::flicks_per_second<double>;
-  const int minutes = int(secs / 60.);
-  const double rest = secs - minutes * 60.;
-  auto text = QStringLiteral("%1:%2").arg(minutes).arg(rest, 4, 'f', 1, QChar('0'));
-  if(text == m_timeText)
-    return;
-  m_timeText = text;
-  auto face = m_engine.face(m_timeKey);
-  face.text = text;
-  m_engine.display(m_timeKey, face);
-}
-
-void RemoteControl::onKey(int key, bool pressed)
-{
-  if(!m_rc || key < 0 || key >= int(m_actions.size()))
-    return;
-
-  using act = Process::RemoteControlInterface::ControllerAction;
-  const auto a = pressed ? act::Press : act::Release;
-  switch(m_actions[key])
-  {
-    case Action::Play:
-      if(pressed)
-        m_rc->play(a);
-      break;
-    case Action::Stop:
-      if(pressed)
-        m_rc->stop(a);
-      break;
-    case Action::PreviousBank:
-      m_rc->prevBank(a);
-      break;
-    case Action::NextBank:
-      m_rc->nextBank(a);
-      break;
-    case Action::Undo:
-      if(pressed)
-        m_rc->undo(a);
-      break;
-    case Action::Redo:
-      if(pressed)
-        m_rc->redo(a);
-      break;
-    case Action::Control: {
-      const int idx = m_keyToControl[key];
-      if(idx < 0)
-        break;
-      auto& m = m_keyControls[idx];
-      if(m.name.isEmpty())
-        break;
-
-      drawControl(m, pressed);
-      if(!pressed)
-        break;
-
-      switch(m.value.get_type())
+    case W::Controls:
+    case W::Mapping: return bank.press(w, row, delta, m_engine.layout().doubleClickIntervalMs);
+    case W::Transport:
+    case W::Tempo: return m_playback.press(w, target, delta ? delta : 1);
+    case W::Selection:
+    case W::Scenario:
+    case W::Editing:
+    case W::View: return m_studio.press(w, target);
+    case W::Presets: return m_presets.press(w, target);
+    case W::DeviceTree: return m_tree.press(w);
+    case W::Mixer:
+    case W::Recording: return m_audio.press(w, target);
+    case W::Deck:
+      switch(w.type)
       {
-        case ossia::val_type::BOOL:
-          m_rc->setControl(m.handle, !*m.value.target<bool>());
-          break;
-        case ossia::val_type::IMPULSE:
-          m_rc->setControl(m.handle, ossia::impulse{});
-          break;
-        default:
-          m_rc->offsetControl(m.handle, 10.);
-          break;
+        case W::GoToPage: return m_engine.setPage(w.option);
+        case W::Home: return m_engine.setPage(0);
+        case W::Back: return m_engine.back();
+        case W::Shift: return m_engine.shift(w.anchor, w.option);
+        case W::Brighter: return m_engine.setBrightness(m_engine.brightness() + 10);
+        case W::Dimmer: return m_engine.setBrightness(m_engine.brightness() - 10);
+        default: return;
       }
-      break;
-    }
-    case Action::Time:
-    case Action::None:
-      break;
+    case W::Timeline:
+    case W::Monitoring: return;
   }
 }
 
-void RemoteControl::onEncoderPress(int encoder, bool pressed)
+Style RemoteControl::style(const W& w, int row, bool pressed, bool live)
 {
-  if(!m_rc || !pressed || encoder < 0 || encoder >= int(m_encoderControls.size()))
-    return;
-  auto& m = m_encoderControls[encoder];
-  if(m.value.get_type() == ossia::val_type::BOOL)
-    m_rc->setControl(m.handle, !*m.value.target<bool>());
-  else if(m.value.get_type() == ossia::val_type::IMPULSE)
-    m_rc->setControl(m.handle, ossia::impulse{});
+  Style s;
+  s.background = pressed ? activeBackground : QColor{0x1d, 0x3a, 0x5f};
+  if(!w.mapped())
+    s.text = w.title();
+  if(!w.available())
+  {
+    s.text += tr("\nUnavailable");
+    s.background = inactiveBackground;
+    return s;
+  }
+  if(live && pending(w))
+  {
+    s.text = tr("Confirm\n%1").arg(s.text);
+    s.background = QColor{0x97, 0x33, 0x20};
+    return s;
+  }
+  auto target = bank.process();
+  switch(w.group())
+  {
+    case W::Controls:
+    case W::Mapping: bank.decorate(w, row, pressed, s); break;
+    case W::Transport:
+    case W::Timeline:
+    case W::Tempo: m_playback.decorate(w, target, s); break;
+    case W::Selection:
+    case W::Scenario:
+    case W::View:
+    case W::Editing: m_studio.decorate(w, target, s); break;
+    case W::Presets: m_presets.decorate(w, target, s); break;
+    case W::DeviceTree: m_tree.decorate(w, s); break;
+    case W::Mixer:
+    case W::Recording:
+      if(live || w.type != W::LevelMeter)
+        m_audio.decorate(w, target, s);
+      break;
+    case W::Deck:
+      if(w.pageLink())
+      {
+        const auto& name = m_engine.layout().pages[w.option].name;
+        s.text = w.type == W::Shift ? tr("Hold\n") : QString{};
+        s.text += name.isEmpty() ? tr("Page %1").arg(w.option + 1) : name;
+      }
+      else if(w.type == W::Brighter || w.type == W::Dimmer)
+        s.text += QStringLiteral("\n%1%").arg(m_engine.brightness());
+      break;
+    case W::Monitoring:
+      if(w.type == W::Dropouts)
+        m_audio.decorate(w, target, s);
+      else
+        monitor(w, s);
+      break;
+  }
+  return s;
 }
 
-void RemoteControl::onEncoderTurn(int encoder, int delta)
+void RemoteControl::monitor(const W& w, Style& s)
 {
-  if(!m_rc || encoder < 0 || encoder >= int(m_encoderControls.size()))
+  s.background = Qt::black;
+  if(w.type == W::Cpu)
+  {
+    if(!m_cpuTimer.isValid() || m_cpuTimer.elapsed() >= 1000)
+    {
+      const double now = cpuSeconds();
+      if(m_cpuTimer.isValid() && m_seconds >= 0. && now >= m_seconds)
+        m_load = QString::number((now - m_seconds) * 100000. / m_cpuTimer.elapsed(), 'f', 0)
+                 + QChar('%');
+      m_cpuTimer.start();
+      m_seconds = now;
+    }
+    s.text = QStringLiteral("CPU\n") + (m_load.isEmpty() ? QStringLiteral("—") : m_load);
     return;
-  m_rc->offsetControl(m_encoderControls[encoder].handle, delta);
+  }
+  auto plug = m_doc.findPlugin<Explorer::DeviceDocumentPlugin>();
+  if(!plug)
+    return;
+  const auto& list = plug->list();
+  if(w.type == W::DeviceStatus)
+  {
+    if(w.device.isEmpty())
+    {
+      const auto& devices = list.devices();
+      const auto n = std::count_if(devices.begin(), devices.end(), [](auto* d) { return d->connected(); });
+      s.text = tr("Online\n%1/%2").arg(n).arg(devices.size());
+    }
+    else
+    {
+      auto dev = list.findDevice(w.device);
+      const bool online = dev && dev->connected();
+      s.text = w.device + (online ? tr("\nOnline") : tr("\nOffline"));
+      s.background = online ? activeBackground : inactiveBackground;
+    }
+    return;
+  }
+  s.text = QStringLiteral("FPS\n—");
+  for(auto* dev : list.devices())
+  {
+    if(!w.device.isEmpty() && dev->settings().name != w.device)
+      continue;
+    auto device = dev->getDevice();
+    if(!device)
+      continue;
+    auto node = ossia::net::find_node(device->get_root_node(), "/fps");
+    if(!node || !node->get_parameter())
+      continue;
+    const auto value = node->get_parameter()->value();
+    if(auto fps = value.target<float>())
+    {
+      s.text = tr("%1\n%2 fps").arg(dev->settings().name).arg(*fps, 0, 'f', 1);
+      return;
+    }
+  }
 }
 }

@@ -16,6 +16,7 @@
 #include <StreamDeck/RemoteControl.hpp>
 #include <StreamDeck/Script.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include <wobjectimpl.h>
@@ -68,10 +69,13 @@ Engine::Engine(const score::DocumentContext& ctx, const Model& model)
 {
   m_displayed.resize(::StreamDeck::faceCount(model));
   m_keys.resize(model.keyCount());
-  m_layout.normalize(model.keyCount(), model.encoders);
+  m_layout.normalize(model);
 
   m_timer.setInterval(50);
-  connect(&m_timer, &QTimer::timeout, this, &Engine::refresh);
+  connect(&m_timer, &QTimer::timeout, this, [this, tick = false]() mutable {
+    tick = !tick;
+    refresh(tick);
+  });
   m_timer.start();
   refresh();
 }
@@ -80,10 +84,19 @@ Engine::~Engine() = default;
 
 void Engine::setLayout(Layout l)
 {
-  l.normalize(m_model.keyCount(), m_model.encoders);
+  l.normalize(m_model);
   if(l == m_layout)
     return;
   m_layout = std::move(l);
+  if(std::ranges::none_of(m_layout.pages, [](const Page& p) { return !p.widgets.empty(); }))
+    m_remote.reset();
+  else if(!m_remote)
+  {
+    m_remote = std::make_shared<RemoteControl>(m_ctx, *this);
+    m_remote->bank.onChanged = [this] { refresh(); };
+  }
+  m_shiftKey = -1;
+  m_backPage = 0;
   const int pages = int(m_layout.pages.size());
   std::erase_if(m_toggles, [pages](const auto& t) { return t.first.first >= pages; });
   std::erase_if(m_overrides, [pages](const auto& t) { return t.first.first >= pages; });
@@ -95,6 +108,7 @@ void Engine::setLayout(Layout l)
   const bool clamped = m_page >= pages;
   if(clamped)
     m_page = pages - 1;
+  mapWidgets();
   applyTextureMask();
   refresh();
   layoutChanged();
@@ -109,9 +123,31 @@ void Engine::setLayout(Layout l)
 void Engine::setPage(int page)
 {
   page = std::clamp(page, 0, int(m_layout.pages.size()) - 1);
+  if(page != m_page && m_shiftKey < 0)
+    m_backPage = m_page;
+  showPage(page);
+}
+
+void Engine::back()
+{
+  setPage(m_backPage);
+}
+
+void Engine::shift(int key, int page)
+{
+  if(m_shiftKey >= 0)
+    return;
+  m_shiftKey = key;
+  m_shiftOrigin = m_page;
+  showPage(page);
+}
+
+void Engine::showPage(int page)
+{
   if(page == m_page)
     return;
   m_page = page;
+  mapWidgets();
   applyTextureMask();
   refresh();
   if(onPage)
@@ -157,27 +193,46 @@ bool Engine::isPressed(int key) const
 
 bool Engine::isTexture(int face) const
 {
-  if(m_remote)
-    return false;
-  return m_layout.pages[m_page].texture && face < int(m_displayed.size());
+  return m_layout.pages[m_page].texture && face >= 0 && face < int(m_displayed.size())
+         && !widget(m_page, face);
 }
 
 void Engine::setDeck(std::shared_ptr<Deck> deck)
 {
   m_deck = std::move(deck);
   if(!m_deck)
+  {
+    if(m_remote)
+      m_remote->stopJog();
     return;
+  }
   m_deck->setBrightness(m_brightness);
   applyTextureMask();
   for(int i = 0; i < int(m_displayed.size()); i++)
     m_deck->setFace(i, m_displayed[i]);
 }
 
-void Engine::setRemoteControl(RemoteControl* rc)
+void Engine::mapWidgets()
 {
-  m_remote = rc;
-  applyTextureMask();
-  refresh();
+  m_widgetIndices.clear();
+  if(!m_remote)
+    return;
+  m_remote->pageChanged();
+  const auto& widgets = m_layout.pages[m_page].widgets;
+  if(widgets.empty())
+    return;
+  m_widgetIndices.assign(m_model.keyCount() + m_model.encoders, -1);
+  for(int i = 0; i < int(widgets.size()); ++i)
+    for(int row = 0; row < widgets[i].height(); ++row)
+      m_widgetIndices[widgets[i].first(m_model) + row * m_model.columns] = i;
+}
+
+const RemoteWidget* Engine::widget(int page, int face) const
+{
+  const auto& p = m_layout.pages[page];
+  const int i = page != m_page ? p.widgetAt(m_model, face)
+                               : m_widgetIndices.empty() ? -1 : m_widgetIndices[face];
+  return i < 0 ? nullptr : &p.widgets[i];
 }
 
 void Engine::display(int face, const Style& s)
@@ -194,8 +249,12 @@ void Engine::display(int face, const Style& s)
 
 void Engine::applyTextureMask()
 {
-  if(m_deck)
-    m_deck->setTextureMask(std::vector<bool>(m_displayed.size(), isTexture(0)));
+  if(!m_deck)
+    return;
+  std::vector<bool> mask(m_displayed.size());
+  for(int i = 0; i < int(mask.size()); ++i)
+    mask[i] = isTexture(i);
+  m_deck->setTextureMask(std::move(mask));
 }
 
 void Engine::setOverride(int page, int key, const StyleOverride& o)
@@ -223,15 +282,11 @@ void Engine::press(int key, bool down)
   if(k.down == down)
     return;
   k.down = down;
+  if(!down && m_remote)
+    m_remote->release(key);
 
   if(onKey)
     onKey(key, down);
-
-  if(m_remote)
-  {
-    m_remote->onKey(key, down);
-    return;
-  }
 
   if(down)
     k.page = m_page;
@@ -240,11 +295,30 @@ void Engine::press(int key, bool down)
     onButton(page, key, down);
 
   const int gen = ++k.generation;
+  if(!down && key == m_shiftKey)
+  {
+    m_shiftKey = -1;
+    showPage(m_shiftOrigin);
+    refresh();
+    return;
+  }
   if(page >= int(m_layout.pages.size()))
   {
     k.fired = false;
     refresh();
     return;
+  }
+  if(down)
+  {
+    if(auto* w = widget(page, key))
+    {
+      k.fired = false;
+      // An undo, delete or preset command may replace the layout synchronously.
+      auto session = m_remote;
+      session->press(*w, (key - w->anchor) / m_model.columns);
+      refresh();
+      return;
+    }
   }
   const int hold = m_layout.pages[page].buttons[key].hold;
   if(down)
@@ -298,29 +372,28 @@ void Engine::fire(int page, int key, bool down)
 
 void Engine::pressDial(int dial, bool down)
 {
-  if(m_shutdown)
+  if(m_shutdown || !down || dial < 0 || dial >= m_model.encoders)
     return;
-  if(m_remote)
+  const int face = m_model.keyCount() + dial;
+  if(auto* w = widget(m_page, face))
   {
-    m_remote->onEncoderPress(dial, down);
+    m_remote->press(*w, 0);
+    refresh();
     return;
   }
-  if(!down || dial < 0 || dial >= m_model.encoders)
-    return;
-  run(m_page, m_model.keyCount() + dial, m_layout.pages[m_page].dials[dial].press);
+  run(m_page, face, m_layout.pages[m_page].dials[dial].press);
 }
 
 void Engine::turnDial(int dial, int delta)
 {
-  if(m_shutdown)
+  if(m_shutdown || dial < 0 || dial >= m_model.encoders || !delta)
     return;
-  if(m_remote)
+  if(auto* w = widget(m_page, m_model.keyCount() + dial))
   {
-    m_remote->onEncoderTurn(dial, delta);
+    m_remote->press(*w, 0, delta);
+    refresh();
     return;
   }
-  if(dial < 0 || dial >= m_model.encoders)
-    return;
   const auto& d = m_layout.pages[m_page].dials[dial];
   if(d.address.isEmpty())
     return;
@@ -532,8 +605,21 @@ Style Engine::preview(int page, int face)
   if(page < 0 || page >= int(m_layout.pages.size()) || face < 0
      || face >= keys + m_model.encoders)
     return {};
-  if(page == m_page && !m_remote && face < int(m_displayed.size()))
+  if(page == m_page && face < int(m_displayed.size()))
     return m_displayed[face];
+  return computeStyle(page, face);
+}
+
+Style Engine::computeStyle(int page, int face)
+{
+  const int keys = m_model.keyCount();
+  if(auto* w = widget(page, face))
+  {
+    const bool pressed = face < keys && page == m_page && m_keys[face].down
+                         && m_keys[face].page == page;
+    return m_remote->style(*w, (face - w->first(m_model)) / m_model.columns, pressed,
+                           page == m_page);
+  }
   return face < keys ? computeFace(page, face) : computeDial(page, face - keys);
 }
 
@@ -596,9 +682,9 @@ Style Engine::computeDial(int page, int dial)
   return s;
 }
 
-void Engine::refresh()
+void Engine::refresh(bool includeWidgets)
 {
-  if(m_remote || m_shutdown)
+  if(m_shutdown)
     return;
   if(m_refreshing)
   {
@@ -610,9 +696,10 @@ void Engine::refresh()
   do
   {
     m_refreshAgain = false;
-    const int keys = m_model.keyCount();
     for(int i = 0; i < int(m_displayed.size()); i++)
-      display(i, i < keys ? computeFace(m_page, i) : computeDial(m_page, i - keys));
+      if(includeWidgets || m_widgetIndices.empty() || m_widgetIndices[i] < 0)
+        display(i, computeStyle(m_page, i));
+    includeWidgets = true;
   } while(m_refreshAgain && ++passes < 3);
   m_refreshing = false;
 }

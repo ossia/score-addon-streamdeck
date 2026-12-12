@@ -8,6 +8,9 @@
 #include <StreamDeck/Editor/ColorButton.hpp>
 #include <StreamDeck/Editor/WheelGuard.hpp>
 
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -106,6 +109,53 @@ ButtonEditor::ButtonEditor(const score::DocumentContext& ctx, QWidget* parent)
   m_stack->addWidget(m_message);
   m_stack->addWidget(makeButtonForm());
   m_stack->addWidget(scrolled(makeDialForm()));
+
+  auto remote = new QWidget;
+  auto form = new QVBoxLayout{remote};
+  m_widgetTitle = section({}, remote);
+  form->addWidget(m_widgetTitle);
+  m_widgetHelp = new QLabel{remote};
+  m_widgetHelp->setWordWrap(true);
+  form->addWidget(m_widgetHelp);
+  m_slot = new QSpinBox{remote};
+  m_slot->setRange(1, RemoteWidget::maxSlots);
+  m_slot->setKeyboardTracking(false);
+  form->addWidget(m_slot);
+  m_option = new QSpinBox{remote};
+  m_option->setKeyboardTracking(false);
+  form->addWidget(m_option);
+  auto presetSlot = [&](const QString& prefix) {
+    auto spin = new QSpinBox{remote};
+    spin->setRange(1, RemoteWidget::presetSlots);
+    spin->setKeyboardTracking(false);
+    spin->setPrefix(prefix);
+    form->addWidget(spin);
+    connect(spin, &QSpinBox::valueChanged, this, &ButtonEditor::widgetChanged);
+    return spin;
+  };
+  m_morphSource = presetSlot(tr("Source preset: "));
+  m_morphDestination = presetSlot(tr("Destination preset: "));
+  m_destination = new QComboBox{remote};
+  form->addWidget(m_destination);
+  m_deviceName = new QComboBox{remote};
+  m_deviceName->setEditable(true);
+  m_deviceName->setInsertPolicy(QComboBox::NoInsert);
+  m_deviceName->lineEdit()->setPlaceholderText(tr("Device name (automatic)"));
+  form->addWidget(m_deviceName);
+  m_confirm = new QCheckBox{tr("Require a second press within 2 seconds"), remote};
+  form->addWidget(m_confirm);
+  auto remove = new QPushButton{tr("Remove widget"), remote};
+  form->addWidget(remove);
+  form->addStretch();
+  protectFromWheel(remote);
+  connect(m_slot, &QSpinBox::valueChanged, this, &ButtonEditor::widgetChanged);
+  connect(m_option, &QSpinBox::valueChanged, this, &ButtonEditor::widgetChanged);
+  connect(m_destination, &QComboBox::activated, this, &ButtonEditor::widgetChanged);
+  connect(m_deviceName, &QComboBox::activated, this, &ButtonEditor::widgetChanged);
+  connect(m_deviceName->lineEdit(), &QLineEdit::editingFinished, this, &ButtonEditor::widgetChanged);
+  connect(m_confirm, &QCheckBox::clicked, this, &ButtonEditor::widgetChanged);
+  connect(remove, &QPushButton::clicked, this, &ButtonEditor::removeWidgetRequested);
+  m_stack->addWidget(remote);
   lay->addWidget(m_stack);
 }
 
@@ -318,6 +368,72 @@ void ButtonEditor::setScriptError(const QString& error)
       l->setText(error);
     l->setVisible(!error.isEmpty());
   }
+}
+
+void ButtonEditor::showWidget(const RemoteWidget& widget, const QStringList& pages)
+{
+  using W = RemoteWidget;
+  m_widgetTitle->setText(widget.title());
+  QString help = widget.description();
+  if(widget.mapped())
+    help += tr("\n\nThe slot follows the selected process. Use the same slot to mirror a control. Bangs fire on every press.");
+  m_widgetHelp->setText(help);
+  QSignalBlocker block{m_slot};
+  m_slot->setVisible(widget.hasSlot());
+  m_slot->setPrefix(widget.type == W::TreeEntry ? tr("Entry: ") : tr("Bank slot: "));
+  m_slot->setValue(widget.slot + 1);
+  QSignalBlocker optionBlock{m_option};
+  const bool preset = widget.type == W::SavePreset || widget.type == W::RecallPreset;
+  const bool fps = widget.type == W::Timecode;
+  m_option->setVisible(preset || fps || widget.type == W::Absolute || widget.type == W::Morph);
+  m_option->setRange(preset || fps ? 1 : 0, preset ? W::presetSlots : fps ? 120 : 100);
+  m_option->setPrefix(preset ? tr("Preset slot: ") : QString{});
+  m_option->setSuffix(preset ? QString{} : fps ? tr(" fps") : tr("%"));
+  m_option->setValue(widget.option + int(preset));
+  QSignalBlocker sourceBlock{m_morphSource}, destinationBlock{m_morphDestination};
+  m_morphSource->setVisible(widget.type == W::Morph);
+  m_morphDestination->setVisible(widget.type == W::Morph);
+  m_morphSource->setValue(widget.morphSource + 1);
+  m_morphDestination->setValue(widget.morphDestination + 1);
+  m_destination->setVisible(widget.pageLink());
+  if(widget.pageLink())
+  {
+    m_destination->clear();
+    m_destination->addItems(pages);
+    m_destination->setCurrentIndex(widget.option);
+  }
+  m_deviceName->setVisible(widget.type == W::FrameRate || widget.type == W::DeviceStatus);
+  if(!m_deviceName->isHidden())
+  {
+    m_deviceName->clear();
+    m_deviceName->addItem(QString{});
+    for(auto* dev : m_ctx.plugin<Explorer::DeviceDocumentPlugin>().list().devices())
+      m_deviceName->addItem(dev->settings().name);
+    m_deviceName->setEditText(widget.device);
+  }
+  m_confirm->setVisible(!widget.readOnly() && !widget.dial() && !widget.mapped()
+                        && widget.type != W::Shift);
+  m_confirm->setChecked(widget.confirm);
+  m_stack->setCurrentIndex(3);
+}
+
+void ButtonEditor::applyWidgetOptions(RemoteWidget& widget) const
+{
+  using W = RemoteWidget;
+  if(widget.hasSlot())
+    widget.slot = m_slot->value() - 1;
+  if(widget.type == W::Morph)
+  {
+    widget.morphSource = m_morphSource->value() - 1;
+    widget.morphDestination = m_morphDestination->value() - 1;
+  }
+  if(widget.pageLink())
+    widget.option = m_destination->currentIndex();
+  else if(!m_option->isHidden())
+    widget.option = m_option->value() - int(widget.type == W::SavePreset || widget.type == W::RecallPreset);
+  if(!m_deviceName->isHidden())
+    widget.device = m_deviceName->currentText().trimmed();
+  widget.confirm = m_confirm->isChecked();
 }
 
 void ButtonEditor::showMessage(const QString& text)

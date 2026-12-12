@@ -11,7 +11,6 @@
 #include <StreamDeck/FrameSink.hpp>
 #include <StreamDeck/OutputNode.hpp>
 #include <StreamDeck/Protocol.hpp>
-#include <StreamDeck/RemoteControl.hpp>
 
 #include <QDebug>
 #include <QMenu>
@@ -63,7 +62,6 @@ DeckDevice::~DeckDevice()
   m_replug.stop();
   if(m_hardware)
     m_hardware->stop();
-  m_remote.reset();
 }
 
 ossia::net::device_base* DeckDevice::getDevice() const
@@ -120,8 +118,6 @@ bool DeckDevice::reconnect()
   };
   updateDeckAddresses();
 
-  setupRemoteControl(set.mode == SpecificSettings::RemoteControl);
-
   deviceChanged(nullptr, m_dev.get());
   attachHardware();
   return connected();
@@ -131,7 +127,6 @@ void DeckDevice::disconnect()
 {
   m_replug.stop();
   detachHardware();
-  m_remote.reset();
 
   GfxOutputDevice::disconnect();
   auto prev = std::move(m_dev);
@@ -143,22 +138,6 @@ void DeckDevice::disconnect()
   {
     m_engine->shutdown();
     m_engine.release()->deleteLater();
-  }
-}
-
-void DeckDevice::setupRemoteControl(bool on)
-{
-  if(!m_engine)
-    return;
-  if(on && !m_remote)
-  {
-    m_remote = std::make_unique<RemoteControl>(m_ctx, *m_engine);
-    m_engine->setRemoteControl(m_remote.get());
-  }
-  else if(!on && m_remote)
-  {
-    m_engine->setRemoteControl(nullptr);
-    m_remote.reset();
   }
 }
 
@@ -178,7 +157,6 @@ void DeckDevice::applySettings(const SpecificSettings& s)
   m_engine->setLayout(s.layout);
   m_engine->setBrightness(s.brightness);
   m_dev->protocol().notifyBrightness(s.brightness);
-  setupRemoteControl(s.mode == SpecificSettings::RemoteControl);
   const bool pages = m_dev->protocol().updatePages(int(m_engine->layout().pages.size()));
   if(updateDeckAddresses() || pages)
     namespaceUpdated();
