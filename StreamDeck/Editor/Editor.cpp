@@ -202,8 +202,6 @@ void Editor::build()
   m_test = new QPushButton{tr("Test keys"), this};
   m_test->setCheckable(true);
   m_test->setToolTip(tr("Run actions by clicking the preview. Right-click to edit a key."));
-  m_test->setStyleSheet(QStringLiteral(
-      "QPushButton:checked { background: #176554; color: white; font-weight: bold; }"));
   top->addWidget(m_test);
   top->addSpacing(12);
   top->addWidget(new QLabel{tr("Double-click interval"), this});
@@ -321,6 +319,13 @@ void Editor::build()
   });
   connect(m_test, &QPushButton::toggled, this, [this](bool t) {
     m_test->setText(t ? tr("Testing keys: stop") : tr("Test keys"));
+    auto colors = palette();
+    if(t)
+    {
+      colors.setColor(QPalette::Button, QColor{0x17, 0x65, 0x54});
+      colors.setColor(QPalette::ButtonText, Qt::white);
+    }
+    m_test->setPalette(colors);
     m_view->setTestMode(t);
     refreshFaces();
   });
