@@ -99,8 +99,7 @@ void WidgetPalette::filter(const QString& text)
       continue;
     }
     const RemoteWidget w{RemoteWidget::Type(data.toInt())};
-    const bool fits = !m_geometry || (w.height() <= m_geometry->rows
-                                     && (!w.dial() || m_geometry->encoders));
+    const bool fits = !m_geometry || w.fits(*m_geometry);
     const bool match = text.isEmpty() || entry->text().contains(text, Qt::CaseInsensitive)
                        || header->text().contains(text, Qt::CaseInsensitive);
     entry->setHidden(!fits || !match);

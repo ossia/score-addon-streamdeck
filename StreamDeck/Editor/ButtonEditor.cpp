@@ -101,6 +101,11 @@ ButtonEditor::ButtonEditor(const score::DocumentContext& ctx, QWidget* parent)
   auto lay = new QVBoxLayout{this};
   lay->setContentsMargins(0, 0, 0, 0);
 
+  m_removeVideo = new QPushButton{tr("Remove video"), this};
+  m_removeVideo->hide();
+  connect(m_removeVideo, &QPushButton::clicked, this, &ButtonEditor::removeWidgetRequested);
+  lay->addWidget(m_removeVideo);
+
   m_stack = new QStackedWidget{this};
   m_message = new QLabel;
   m_message->setAlignment(Qt::AlignCenter);
@@ -368,6 +373,13 @@ void ButtonEditor::setScriptError(const QString& error)
       l->setText(error);
     l->setVisible(!error.isEmpty());
   }
+}
+
+void ButtonEditor::setVideo(const RemoteWidget* video)
+{
+  m_removeVideo->setVisible(video != nullptr);
+  if(video)
+    m_removeVideo->setToolTip(video->description());
 }
 
 void ButtonEditor::showWidget(const RemoteWidget& widget, const QStringList& pages)

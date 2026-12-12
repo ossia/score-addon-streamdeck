@@ -73,7 +73,7 @@ bool RemoteWidget::available() const noexcept
 
 bool RemoteWidget::readOnly() const noexcept
 {
-  return group() == Timeline || group() == Monitoring || type == ProcessName
+  return video() || group() == Timeline || group() == Monitoring || type == ProcessName
          || type == LevelMeter || type == Bpm || type == TreePath;
 }
 
@@ -85,6 +85,13 @@ QString RemoteWidget::title() const
 QString RemoteWidget::description() const
 {
   return QObject::tr(widgetInfo[type].description);
+}
+
+bool RemoteWidget::fits(const Model& model) const noexcept
+{
+  if(video() && (!model.hasDisplay() || (dial() && !model.hasLcd())))
+    return false;
+  return dial() ? model.encoders > 0 : height() <= model.rows;
 }
 
 int RemoteWidget::first(const Model& model) const noexcept
@@ -106,11 +113,11 @@ int Page::widgetAt(const Model& model, int face) const noexcept
 
 bool Page::canDrop(const Model& model, RemoteWidget w, int copying) const
 {
-  if(w.anchor < 0 || w.slot < 0 || w.slot >= RemoteWidget::maxSlots)
+  if(!w.fits(model) || w.anchor < 0 || w.slot < 0 || w.slot >= RemoteWidget::maxSlots)
     return false;
   if(w.dial())
   {
-    if(w.anchor >= model.encoders || !dials[w.anchor].empty())
+    if(w.anchor >= model.encoders || (!w.video() && !dials[w.anchor].empty()))
       return false;
   }
   else if(w.anchor >= (model.rows - w.height() + 1) * model.columns)
@@ -119,7 +126,7 @@ bool Page::canDrop(const Model& model, RemoteWidget w, int copying) const
   for(int row = 0; row < w.height(); ++row)
   {
     const int face = w.first(model) + row * model.columns;
-    if(face < model.keyCount() && !buttons[face].empty())
+    if(!w.video() && face < model.keyCount() && !buttons[face].empty())
       return false;
     if(copying >= 0 && widgetAt(model, face) == copying)
       return false;
@@ -200,6 +207,20 @@ Page remotePage(const Model& m)
     if(p.widgetAt(m, i) < 0)
       p.widgets.push_back({actions[next++], i});
   return p;
+}
+
+// Video only replaces the face. Keep the key and dial bindings underneath it.
+static void fillVideo(Page& page, const Model& model)
+{
+  if(!model.hasDisplay())
+    return;
+  const int keys = model.keyCount();
+  const int count = keys + (model.hasLcd() ? model.encoders : 0);
+  page.widgets.reserve(count);
+  for(int i = 0; i < count; ++i)
+    if(page.widgetAt(model, i) < 0)
+      page.widgets.push_back(i < keys ? RemoteWidget{RemoteWidget::Video, i}
+                                     : RemoteWidget{RemoteWidget::VideoStrip, i - keys});
 }
 
 std::vector<Page> pagePresets(const Model& m)
@@ -357,6 +378,12 @@ std::vector<Page> pagePresets(const Model& m)
   actions(QObject::tr("Monitoring"), {
       {{W::Cpu}}, {{W::Dropouts}}, {{W::DeviceStatus}}, {{W::FrameRate}}, {{W::LevelMeter}},
       {{W::CurrentInterval}}, {{W::Position}}, {{W::Progress}}});
+  if(m.hasDisplay())
+  {
+    Page video{.name = QObject::tr("Video")};
+    fillVideo(video, m);
+    pages.push_back(std::move(video));
+  }
   return pages;
 }
 
@@ -704,8 +731,6 @@ QJsonObject pageToJson(const Page& p)
 {
   QJsonObject po;
   po["name"] = p.name;
-  if(p.texture)
-    po["texture"] = true;
 
   QJsonObject buttons;
   for(std::size_t i = 0; i < p.buttons.size(); i++)
@@ -754,7 +779,6 @@ Page pageFromJson(const QJsonObject& po)
 {
   Page p;
   p.name = po["name"].toString();
-  p.texture = po["texture"].toBool();
 
   const auto buttons = po["buttons"].toObject();
   for(auto it = buttons.begin(); it != buttons.end(); ++it)
@@ -831,14 +855,19 @@ QJsonObject toJson(const Layout& l)
   return o;
 }
 
-Layout layoutFromJson(const QJsonObject& obj)
+Layout layoutFromJson(const QJsonObject& obj, const Model& model)
 {
   Layout l;
   l.doubleClickIntervalMs = std::clamp(
       obj["doubleClickIntervalMs"].toInt(l.doubleClickIntervalMs), 0,
       Layout::maxDoubleClickIntervalMs);
   for(const auto& v : obj["pages"].toArray())
-    l.pages.push_back(pageFromJson(v.toObject()));
+  {
+    const auto json = v.toObject();
+    auto& page = l.pages.emplace_back(pageFromJson(json));
+    if(json["texture"].toBool())
+      fillVideo(page, model);
+  }
   return l;
 }
 
@@ -914,6 +943,8 @@ std::optional<Page> pagePresetFromJson(const QJsonObject& obj, const Model& mode
       return {};
     page.widgets.push_back(std::move(w));
   }
+  if(json["texture"].toBool())
+    fillVideo(page, model);
   return page;
 }
 }

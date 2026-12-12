@@ -10,6 +10,7 @@ class QComboBox;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class QSpinBox;
 class QDoubleSpinBox;
 class QScrollArea;
@@ -52,6 +53,7 @@ public:
       const QString& title, const Button& b, QStringList pages, QString defaultName);
   void showDial(
       const QString& title, const Dial& d, QStringList pages, QString defaultName);
+  void setVideo(const RemoteWidget* video);
   void showWidget(const RemoteWidget& widget, const QStringList& pages);
   void applyWidgetOptions(RemoteWidget& widget) const;
   void showMessage(const QString& text);
@@ -72,6 +74,7 @@ private:
 
   const score::DocumentContext& m_ctx;
   QStackedWidget* m_stack{};
+  QPushButton* m_removeVideo{};
   QLabel* m_message{};
   QLabel* m_widgetTitle{};
   QLabel* m_widgetHelp{};

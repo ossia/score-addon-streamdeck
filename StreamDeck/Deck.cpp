@@ -101,13 +101,17 @@ void Deck::setFace(int index, const Style& f)
 void Deck::setTextureMask(std::vector<bool> mask)
 {
   std::lock_guard lock{m_mutex};
+  m_hasVideo = false;
   for(std::size_t i = 0; i < m_faces.size(); i++)
   {
     const bool t = i < mask.size() && mask[i];
+    m_hasVideo |= t;
     if(t == m_faces[i].texture)
       continue;
     m_faces[i].texture = t;
-    m_faces[i].dirty = !t;
+    m_faces[i].dirty = true;
+    if(t && !m_frame.isNull())
+      m_framePending = true;
   }
   m_cv.notify_one();
 }
@@ -124,8 +128,12 @@ void Deck::submitFrame(const QImage& frame)
   if(frame.size() != canvasSize(m_model))
     return;
   std::lock_guard lock{m_mutex};
-  m_pendingFrame = frame;
-  m_cv.notify_one();
+  m_frame = frame;
+  if(m_hasVideo)
+  {
+    m_framePending = true;
+    m_cv.notify_one();
+  }
 }
 
 void Deck::onInput(std::span<const uint8_t> report)
@@ -236,9 +244,9 @@ void Deck::workerLoop()
     {
       std::unique_lock lock{m_mutex};
       auto ready = [this] {
-        return m_stop || m_pendingBrightness || !m_pendingFrame.isNull()
+        return m_stop || m_pendingBrightness || m_framePending
                || std::any_of(m_faces.begin(), m_faces.end(), [](const auto& f) {
-          return f.dirty && !f.texture;
+          return f.dirty;
         });
       };
       if(keepAlive.count() > 0)
@@ -265,16 +273,20 @@ void Deck::workerLoop()
         return;
 
       brightness = std::exchange(m_pendingBrightness, std::nullopt);
-      std::swap(frame, m_pendingFrame);
-      textured.resize(m_faces.size());
+      if(std::exchange(m_framePending, false))
+      {
+        frame = m_frame;
+        textured.resize(m_faces.size());
+      }
       for(int i = 0; i < int(m_faces.size()); i++)
       {
         auto& f = m_faces[i];
-        textured[i] = f.texture;
-        if(f.dirty && !f.texture)
+        if(!frame.isNull())
+          textured[i] = f.texture;
+        if(std::exchange(f.dirty, false) && (!f.texture || m_frame.isNull()))
         {
-          faces.emplace_back(i, f.face);
-          f.dirty = false;
+          // Clear the previous widget until the first input frame arrives.
+          faces.emplace_back(i, f.texture ? Style{} : f.face);
           m_lastTiles[i] = QImage{};
         }
       }

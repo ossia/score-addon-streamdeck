@@ -34,13 +34,6 @@ ossia::net::hid_device_configuration toConfiguration(const SpecificSettings& s)
 }
 }
 
-const Model& modelFor(const SpecificSettings& s)
-{
-  if(auto m = findModel(uint16_t(s.vendorId), uint16_t(s.productId)))
-    return *m;
-  return *findModel(elgato_vendor_id, 0x0080);
-}
-
 DeckDevice::DeckDevice(
     const ::Device::DeviceSettings& settings, const score::DocumentContext& ctx)
     : GfxOutputDevice{settings, ctx}

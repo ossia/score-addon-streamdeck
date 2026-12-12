@@ -88,7 +88,9 @@ void Engine::setLayout(Layout l)
   if(l == m_layout)
     return;
   m_layout = std::move(l);
-  if(std::ranges::none_of(m_layout.pages, [](const Page& p) { return !p.widgets.empty(); }))
+  if(std::ranges::all_of(m_layout.pages, [](const Page& p) {
+       return std::ranges::all_of(p.widgets, &RemoteWidget::video);
+     }))
     m_remote.reset();
   else if(!m_remote)
   {
@@ -193,8 +195,10 @@ bool Engine::isPressed(int key) const
 
 bool Engine::isTexture(int face) const
 {
-  return m_layout.pages[m_page].texture && face >= 0 && face < int(m_displayed.size())
-         && !widget(m_page, face);
+  if(face < 0 || face >= int(m_widgetIndices.size()))
+    return false;
+  const int i = m_widgetIndices[face];
+  return i >= 0 && m_layout.pages[m_page].widgets[i].video();
 }
 
 void Engine::setDeck(std::shared_ptr<Deck> deck)
@@ -215,9 +219,8 @@ void Engine::setDeck(std::shared_ptr<Deck> deck)
 void Engine::mapWidgets()
 {
   m_widgetIndices.clear();
-  if(!m_remote)
-    return;
-  m_remote->pageChanged();
+  if(m_remote)
+    m_remote->pageChanged();
   const auto& widgets = m_layout.pages[m_page].widgets;
   if(widgets.empty())
     return;
@@ -232,7 +235,8 @@ const RemoteWidget* Engine::widget(int page, int face) const
   const auto& p = m_layout.pages[page];
   const int i = page != m_page ? p.widgetAt(m_model, face)
                                : m_widgetIndices.empty() ? -1 : m_widgetIndices[face];
-  return i < 0 ? nullptr : &p.widgets[i];
+  // A video tile changes only the image, not the key or dial input.
+  return i < 0 || p.widgets[i].video() ? nullptr : &p.widgets[i];
 }
 
 void Engine::display(int face, const Style& s)

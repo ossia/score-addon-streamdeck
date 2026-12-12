@@ -1,4 +1,5 @@
 #include <StreamDeck/Engine.hpp>
+#include <StreamDeck/Render.hpp>
 #include <StreamDeck/SpecificSettings.hpp>
 
 #include <score/serialization/DataStreamVisitor.hpp>
@@ -6,6 +7,7 @@
 #include <score/serialization/VisitorCommon.hpp>
 #include <score/selection/FocusManager.hpp>
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QThread>
 
@@ -49,7 +51,7 @@ TEST_CASE("Remote widgets occupy whole columns without replacing regular keys")
   CHECK_FALSE(p.canPlace(m, {W::Compact, 5}));
   CHECK(p.canPlace(m, {W::Pair, 5}, 0));
   p.widgets.push_back({W::NextBank, 4});
-  auto loaded = StreamDeck::layoutFromJson(StreamDeck::toJson(l));
+  auto loaded = StreamDeck::layoutFromJson(StreamDeck::toJson(l), m);
   loaded.normalize(m);
   CHECK(loaded == l);
   CHECK(loaded.pages[0].nextSlot() == 0);
@@ -70,7 +72,7 @@ TEST_CASE("Built-in pages keep related actions together on small, wide and dial 
   auto check = [](const StreamDeck::Model& model) {
     CAPTURE(model.name, model.columns, model.rows, model.encoders);
     StreamDeck::Layout presets{StreamDeck::pagePresets(model)};
-    bool transport{}, tree{}, strip{};
+    bool transport{}, tree{}, strip{}, video{};
     for(auto& page : presets.pages)
     {
       CAPTURE(page.name);
@@ -111,6 +113,17 @@ TEST_CASE("Built-in pages keep related actions together on small, wide and dial 
         CHECK(types[W::NextBank]);
       }
       strip |= types[W::Strip];
+      if(types[W::Video])
+      {
+        video = true;
+        CHECK(types[W::VideoStrip] == (model.hasLcd() && model.encoders > 0));
+        for(int i = 0; i < StreamDeck::faceCount(model); ++i)
+        {
+          const int index = page.widgetAt(model, i);
+          REQUIRE(index >= 0);
+          CHECK(page.widgets[index].video());
+        }
+      }
       auto adjacent = [&](W::Type a, W::Type b) {
         CAPTURE(a, b);
         REQUIRE(types[a] == types[b]);
@@ -132,9 +145,10 @@ TEST_CASE("Built-in pages keep related actions together on small, wide and dial 
       CHECK(StreamDeck::pagePresetFromJson(StreamDeck::pagePresetToJson(page, model), model) == page);
     }
     CHECK(transport);
+    CHECK(video == model.hasDisplay());
     CHECK(tree == (model.hasDisplay() && model.keyCount() >= 6));
     CHECK(strip == (model.hasDisplay() && model.rows >= 3));
-    auto saved = StreamDeck::layoutFromJson(StreamDeck::toJson(presets));
+    auto saved = StreamDeck::layoutFromJson(StreamDeck::toJson(presets), model);
     saved.normalize(model);
     CHECK(saved == presets);
   };
@@ -153,10 +167,9 @@ TEST_CASE("A user page preset preserves its controls and positions, or refuses t
   layout.normalize(plus);
   auto& page = layout.pages.front();
   page.name = "Live";
-  page.texture = true;
   page.buttons[5].style.text = "Cue";
   page.buttons[5].press = {{.type = Action::Trigger, .address = "cue"}};
-  page.widgets = {{W::Pair, 0, 4}, {W::Encoder, 1, 7}};
+  page.widgets = {{W::Pair, 0, 4}, {W::Video, 5}, {W::Encoder, 1, 7}};
   page.dials[0].address = "synth:/gain";
   const auto json = QJsonDocument::fromJson(
       QJsonDocument{pagePresetToJson(page, plus)}.toJson()).object();
@@ -168,6 +181,7 @@ TEST_CASE("A user page preset preserves its controls and positions, or refuses t
   auto adapted = pagePresetFromJson(pagePresetToJson(page, plus), mk2);
   REQUIRE(adapted);
   CHECK(adapted->buttons[6] == page.buttons[5]);
+  CHECK(adapted->widgetAt(mk2, 6) == 1);
   CHECK(adapted->widgetAt(mk2, 5) == 0);
   page.buttons[4].style.text = "Conflict";
   CHECK_FALSE(pagePresetFromJson(pagePresetToJson(page, plus), plus));
@@ -195,12 +209,60 @@ TEST_CASE("Widget settings survive layout edits and invalid options stay in rang
   l.normalize(m);
   REQUIRE(l.pages[0].widgetAt(m, m.keyCount()) >= 0);
   CHECK_FALSE(l.pages[0].canPlace(m, {W::Encoder, 0}));
-  auto saved = StreamDeck::layoutFromJson(StreamDeck::toJson(l));
+  auto saved = StreamDeck::layoutFromJson(StreamDeck::toJson(l), m);
   saved.normalize(m);
   CHECK(saved == l);
   saved.pages.resize(1);
   saved.normalize(m);
   CHECK(saved.pages[0].widgets[1].option == 0);
+}
+
+TEST_CASE("Video tiles leave key and dial actions intact, including on old video pages")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    using namespace StreamDeck;
+    auto doc = score::test::new_document(ctx);
+    const auto& m = *findModel(elgato_vendor_id, 0x0084);
+    Layout l;
+    l.pages.resize(2);
+    l.normalize(m);
+    auto& p = l.pages[0];
+    p.buttons[0].press = {{.type = Action::NextPage}};
+    p.dials[0].press = {{.type = Action::NextPage}};
+    REQUIRE(p.dropWidget(m, {W::Video, 0}, -1, -1));
+    REQUIRE(p.dropWidget(m, {W::VideoStrip, 0}, -1, -1));
+    StreamDeck::Engine engine{doc->context(), m};
+    engine.setLayout(l);
+    CHECK(engine.isTexture(0));
+    CHECK_FALSE(engine.isTexture(1));
+    CHECK(engine.isTexture(m.keyCount()));
+    engine.press(0, true);
+    engine.press(0, false);
+    CHECK(engine.page() == 1);
+    CHECK_FALSE(engine.isTexture(0));
+    engine.setPage(0);
+    engine.pressDial(0, true);
+    CHECK(engine.page() == 1);
+
+    p.widgets = {{W::Pair, 1}};
+    auto preset = pagePresetToJson(p, m);
+    auto old = preset["page"].toObject();
+    old["texture"] = true;
+    preset["page"] = old;
+    const auto migrated = pagePresetFromJson(preset, m);
+    REQUIRE(migrated);
+    auto loaded = layoutFromJson({{"pages", QJsonArray{old}}}, m);
+    loaded.normalize(m);
+    REQUIRE(loaded.pages.at(0) == *migrated);
+    CHECK_FALSE(pagePresetToJson(*migrated, m)["page"].toObject().contains("texture"));
+    engine.setLayout(loaded);
+    for(int i = 0; i < faceCount(m); ++i)
+      CHECK(engine.isTexture(i) == (i != 1 && i != 1 + m.columns));
+    REQUIRE(loaded.pages[0].dropWidget(m, {W::Stop, 2}, -1, -1));
+    engine.setLayout(loaded);
+    CHECK_FALSE(engine.isTexture(2));
+    CHECK(engine.isTexture(3));
+  });
 }
 
 TEST_CASE("Old remote mode becomes a page without breaking saved page navigation")
@@ -585,8 +647,7 @@ Script {
     engine.setLayout({});
     StreamDeck::Engine strips{doc->context(), large};
     StreamDeck::Page video;
-    video.texture = true;
-    video.widgets = {{W::Strip, 0, 5}};
+    video.widgets = {{W::Strip, 0, 5}, {W::Video, 1}};
     gain.setValue(4.f);
     strips.setLayout({{video}});
     CHECK_FALSE(strips.isTexture(0));
