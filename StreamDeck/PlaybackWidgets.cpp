@@ -1,4 +1,5 @@
 #include "PlaybackWidgets.hpp"
+#include "KeyRepeat.hpp"
 
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
@@ -64,24 +65,23 @@ QAction* playAction(score::ActionManager& manager)
 }
 }
 
-PlaybackWidgets::PlaybackWidgets(const score::DocumentContext& doc)
+PlaybackWidgets::PlaybackWidgets(const score::DocumentContext& doc, KeyRepeat& holds)
     : m_doc{doc}
+    , m_holds{holds}
 {
   if(auto* engine = doc.app.findGuiApplicationPlugin<::Engine::ApplicationPlugin>())
   {
     m_execution = &engine->execution();
-    QObject::connect(&m_jog, &QTimer::timeout, &m_jog, [this] {
-      m_jog.setInterval(75);
-      jog();
-    });
-    QObject::connect(m_execution.data(), &Execution::ExecutionController::playStopped,
-                     &m_jog, [this] { stopJog(); });
     m_scrubIdle.setSingleShot(true);
     m_scrubIdle.setInterval(180);
     QObject::connect(&m_scrubIdle, &QTimer::timeout, &m_scrubIdle, [this] { endScrub(); });
     QObject::connect(
         m_execution.data(), &Execution::ExecutionController::playStopped,
-        &m_scrubIdle, &QTimer::stop);
+        &m_scrubIdle, [this] {
+          m_scrubIdle.stop();
+          m_holds.stop(KeyRepeat::Seek);
+          m_holds.stop(KeyRepeat::Tempo);
+        });
   }
 }
 
@@ -107,35 +107,18 @@ void PlaybackWidgets::endScrub()
     m_execution->request_end_scrub(TimeVal{m_scrubDate});
 }
 
-void PlaybackWidgets::stopJog()
-{
-  m_jog.stop();
-  m_jogKey = -1;
-}
-
-void PlaybackWidgets::release(int key)
-{
-  if(key == m_jogKey)
-    stopJog();
-}
-
-void PlaybackWidgets::jog()
-{
-  if(!interval() || (m_jogStep < 0 && m_jogDate == 0))
-    return stopJog();
-  // Accumulate from the initial press: the running clock would counteract a reverse jog.
-  m_jogDate = std::max<int64_t>(0, m_jogDate + m_jogStep);
-  m_execution->request_play_from_here(TimeVal{m_jogDate});
-}
-
-void PlaybackWidgets::press(RemoteWidget w, Process::ProcessModel*, int delta)
+void PlaybackWidgets::press(const W& w, int delta, bool repeating)
 {
   const auto* itv = interval();
   if(!itv)
+  {
+    if(repeating)
+      m_holds.release(w.anchor);
     return;
+  }
   auto& exec = *m_execution;
-  if(w.group() == W::Transport)
-    stopJog();
+  if(!repeating && w.group() == W::Transport)
+    m_holds.stop(KeyRepeat::Seek);
   switch(w.type)
   {
     case W::Play: return exec.request_play_from_localtree(true);
@@ -162,21 +145,21 @@ void PlaybackWidgets::press(RemoteWidget w, Process::ProcessModel*, int delta)
     case W::FastForward:
     case W::JogBack:
     case W::JogForward: {
-      const auto date = m_scrubIdle.isActive() ? m_scrubDate : exec.execution_time().impl;
-      if(m_scrubIdle.isActive())
-        endScrub();
-      if(w.type == W::JogBack || w.type == W::JogForward)
+      const bool jog = w.type == W::JogBack || w.type == W::JogForward;
+      const bool back = w.type == W::JogBack || w.type == W::Rewind;
+      if(!repeating)
       {
-        m_jogKey = w.anchor;
-        m_jogDate = date;
-        m_jogStep = w.type == W::JogBack ? -second / 10 : second / 10;
-        m_jog.start(300);
-        return jog();
+        m_seekDate = m_scrubIdle.isActive() ? m_scrubDate : exec.execution_time().impl;
+        if(m_scrubIdle.isActive())
+          endScrub();
+        m_holds.start(w.anchor, KeyRepeat::Seek, jog ? KeyRepeat::Continuous : KeyRepeat::Discrete);
       }
-      if(w.type == W::Rewind && date == 0)
-        return;
-      return exec.request_play_from_here(
-          TimeVal{std::max<int64_t>(0, date + (w.type == W::Rewind ? -5 : 5) * second)});
+      // Accumulate from key-down: the running clock would counteract reverse steps.
+      if(back && m_seekDate == 0)
+        return m_holds.stop(KeyRepeat::Seek);
+      const auto step = jog ? second / 10 : 5 * second;
+      m_seekDate = std::max<int64_t>(0, m_seekDate + (back ? -step : step));
+      return exec.request_play_from_here(TimeVal{m_seekDate});
     }
     case W::Scrub: {
       if(!delta)
@@ -200,6 +183,7 @@ void PlaybackWidgets::press(RemoteWidget w, Process::ProcessModel*, int delta)
       double wanted = bpm + (w.type == W::TempoUp ? 1. : -1.);
       if(w.type == W::TapTempo)
       {
+        m_holds.stop(KeyRepeat::Tempo);
         const auto ms = m_lastTap.isValid() ? m_lastTap.restart() : 0;
         if(ms < 120 || ms > 3000)
         {
@@ -214,9 +198,12 @@ void PlaybackWidgets::press(RemoteWidget w, Process::ProcessModel*, int delta)
       }
       // Like score's SpeedWidget, change only the interval's speed. The
       // effective BPM already includes its tempo curve and ancestor speeds.
-      if(bpm > 0. && wanted > 0.)
-        const_cast<Scenario::IntervalDurations&>(itv->duration)
-            .setSpeed(itv->duration.speed() * wanted / bpm);
+      if(!(bpm > 0. && wanted > 0.))
+        return m_holds.stop(KeyRepeat::Tempo);
+      if(!repeating && w.type != W::TapTempo)
+        m_holds.start(w.anchor, KeyRepeat::Tempo, KeyRepeat::Continuous);
+      const_cast<Scenario::IntervalDurations&>(itv->duration)
+          .setSpeed(itv->duration.speed() * wanted / bpm);
       return;
     }
     case W::Metronome:

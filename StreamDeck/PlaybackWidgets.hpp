@@ -24,27 +24,23 @@ class IntervalModel;
 
 namespace StreamDeck
 {
+class KeyRepeat;
 class PlaybackWidgets
 {
 public:
-  explicit PlaybackWidgets(const score::DocumentContext& doc);
+  PlaybackWidgets(const score::DocumentContext& doc, KeyRepeat& holds);
   ~PlaybackWidgets();
-  void press(RemoteWidget w, Process::ProcessModel* target, int delta = 1);
-  void release(int key);
-  void stopJog();
+  void press(const RemoteWidget& w, int delta, bool repeating);
   void decorate(RemoteWidget w, Process::ProcessModel* target, Style& s);
 
 private:
   const Scenario::IntervalModel* interval() const;
   void endScrub();
-  void jog();
 
   const score::DocumentContext& m_doc;
   QPointer<Execution::ExecutionController> m_execution;
-  QTimer m_jog;
-  int m_jogKey{-1};
-  int64_t m_jogDate{};
-  int64_t m_jogStep{};
+  KeyRepeat& m_holds;
+  int64_t m_seekDate{};
   QTimer m_scrubIdle;
   int64_t m_scrubDate{};
 #if defined(STREAMDECK_RECORDING)

@@ -17,7 +17,7 @@ Use **Page presets → Save current page…** or right-click a page and choose *
 Select a process in score to map its controls. **Pin process** keeps this deck on that process as you select other things. Press **Unpin** to follow the selection again. Slot 1 is the first control in the bank; reuse a slot to mirror a control. Bank buttons move by the highest assigned slot on the current page; channel buttons move one control. Vectors and string choices follow the scalar slots. Controls that rebuild the process's ports are excluded.
 
 - **1 key:** press to increment or toggle. Double-click for the initial value, triple-click for the minimum.
-- **2 keys:** + above, − below. Tap to step by 10% of a continuous range. Hold either key to repeat after 300 ms, then every 75 ms. Double-click + for the maximum or − for the minimum.
+- **2 keys:** + above, − below. Tap to step by 10% of a continuous range. Double-click + for the maximum or − for the minimum.
 - **3 keys:** same, with the current value in the middle. Double-click the middle to restore the initial value.
 - **Dial:** turn to adjust, press to toggle. Double- and triple-press work as on a single key.
 - **Bangs** fire once on every press, even in rapid succession.
@@ -25,6 +25,8 @@ Select a process in score to map its controls. **Pin process** keeps this deck o
 Integers and choices move one step per press or dial notch, even with fine or coarse controls. Time and grid controls stay in their current mode: adjust seconds, note divisions, bars or period multiples without switching units. Empty slots show their number in the layout editor but stay blank on the deck.
 
 **Double-click interval** defaults to 125 ms. Change it in the device settings or layout editor to set the maximum gap between presses for double- and triple-clicks on this deck. Choose **System** (0) to follow the desktop setting.
+
+**Hold to repeat:** a press acts immediately. Hold a numeric control (including a single key), device value, gain, pan, BPM, brightness, scroll, zoom or jog key for 300 ms to repeat every 75 ms. Choices, banks, channels, device entry pages, rewind and fast forward repeat after 400 ms, then every 200 ms. Release to stop. Repeats never count as extra clicks. Switches, bangs and tap tempo act once per press.
 
 Search the palette by group or name. Select a placed widget to see its behavior and options. **Delete** requires a second press within two seconds by default; you can enable this guard on other action widgets. Decks saved in the former remote mode open with a remote page before their existing pages.
 

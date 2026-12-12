@@ -11,6 +11,8 @@
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 
+#include <algorithm>
+
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
 #else
@@ -43,14 +45,14 @@ double cpuSeconds()
 }
 
 RemoteControl::RemoteControl(const score::DocumentContext& doc, Engine& engine)
-    : bank{doc}
+    : bank{doc, m_holds}
     , m_doc{doc}
     , m_engine{engine}
-    , m_playback{doc}
+    , m_playback{doc, m_holds}
     , m_studio{doc}
     , m_presets{doc}
     , m_audio{doc}
-    , m_tree{doc}
+    , m_tree{doc, m_holds}
 {
   connect(&doc.selectionStack, &score::SelectionStack::currentSelectionChanged,
           this, [this] { m_confirmation.invalidate(); });
@@ -77,16 +79,27 @@ void RemoteControl::pageChanged()
 
 void RemoteControl::stopRepeats()
 {
+  m_holds.clear();
   bank.resetGestures();
-  m_playback.stopJog();
-  m_tree.stopRepeat();
 }
 
 void RemoteControl::release(int key)
 {
-  bank.release(key, m_engine.model().columns);
-  m_playback.release(key);
-  m_tree.release(key);
+  m_holds.release(key);
+}
+
+void RemoteControl::timerEvent(QTimerEvent* event)
+{
+  const int key = m_holds.next(*event);
+  if(key < 0)
+    return;
+  auto* w = m_engine.widget(m_engine.page(), key);
+  if(!w || (w->group() != W::Deck && m_doc.app.currentDocument() != &m_doc))
+    return release(key);
+
+  // A step can synchronously change the layout or drop the engine's session.
+  auto session = m_engine.m_remote;
+  session->dispatch(*w, (key - w->anchor) / m_engine.model().columns, 0, true);
 }
 
 bool RemoteControl::pending(const W& w) const
@@ -110,19 +123,53 @@ void RemoteControl::press(W w, int row, int delta)
     return;
   }
 
+  dispatch(std::move(w), row, delta, false);
+}
+
+void RemoteControl::dispatch(W w, int row, int delta, bool repeating)
+{
   auto target = bank.process();
+  if(!repeating)
+  {
+    switch(w.type)
+    {
+      case W::GainUp:
+      case W::GainDown:
+        if(target)
+          m_holds.start(w.anchor, KeyRepeat::Gain, KeyRepeat::Continuous);
+        break;
+      case W::GainReset: m_holds.stop(KeyRepeat::Gain); break;
+      case W::PanLeft:
+      case W::PanRight:
+        if(target)
+          m_holds.start(w.anchor, KeyRepeat::Pan, KeyRepeat::Continuous);
+        break;
+      case W::Brighter:
+      case W::Dimmer: m_holds.start(w.anchor, KeyRepeat::Brightness, KeyRepeat::Continuous); break;
+      case W::ZoomIn:
+      case W::ZoomOut: m_holds.start(w.anchor, KeyRepeat::Zoom, KeyRepeat::Continuous); break;
+      case W::ScrollLeft:
+      case W::ScrollRight: m_holds.start(w.anchor, KeyRepeat::Horizontal, KeyRepeat::Continuous); break;
+      case W::ScrollUp:
+      case W::ScrollDown: m_holds.start(w.anchor, KeyRepeat::Vertical, KeyRepeat::Continuous); break;
+      default: break;
+    }
+  }
+
   switch(w.group())
   {
     case W::Controls:
-    case W::Mapping: return bank.press(w, row, delta, m_engine.layout().doubleClickIntervalMs);
+    case W::Mapping:
+      return bank.press(w, row, delta, m_engine.layout().doubleClickIntervalMs,
+                        m_engine.model().columns, repeating);
     case W::Transport:
-    case W::Tempo: return m_playback.press(w, target, delta ? delta : 1);
+    case W::Tempo: return m_playback.press(w, delta ? delta : 1, repeating);
     case W::Selection:
     case W::Scenario:
     case W::Editing:
     case W::View: return m_studio.press(w, target);
     case W::Presets: return m_presets.press(w, target);
-    case W::DeviceTree: return m_tree.press(w);
+    case W::DeviceTree: return m_tree.press(w, repeating);
     case W::Mixer:
     case W::Recording: return m_audio.press(w, target);
     case W::Deck:
@@ -132,8 +179,16 @@ void RemoteControl::press(W w, int row, int delta)
         case W::Home: return m_engine.setPage(0);
         case W::Back: return m_engine.back();
         case W::Shift: return m_engine.shift(w.anchor, w.option);
-        case W::Brighter: return m_engine.setBrightness(m_engine.brightness() + 10);
-        case W::Dimmer: return m_engine.setBrightness(m_engine.brightness() - 10);
+        case W::Brighter:
+        case W::Dimmer: {
+          const int next
+              = std::clamp(m_engine.brightness() + (w.type == W::Brighter ? 10 : -10), 0, 100);
+          if(next == 0 || next == 100)
+            m_holds.stop(KeyRepeat::Brightness);
+          if(next != m_engine.brightness())
+            m_engine.setBrightness(next);
+          return;
+        }
         default: return;
       }
     case W::Timeline:

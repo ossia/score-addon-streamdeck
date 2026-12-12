@@ -2,7 +2,6 @@
 #include "Layout.hpp"
 
 #include <QPersistentModelIndex>
-#include <QTimer>
 
 namespace score
 {
@@ -15,19 +14,18 @@ class DeviceExplorerModel;
 
 namespace StreamDeck
 {
+class KeyRepeat;
 class DeviceTreeWidgets
 {
 public:
-  explicit DeviceTreeWidgets(const score::DocumentContext& doc);
+  DeviceTreeWidgets(const score::DocumentContext& doc, KeyRepeat& holds);
 
   void resize(int count);
-  void press(const RemoteWidget& w);
-  void release(int key);
-  void stopRepeat() { m_repeat.stop(); }
+  void press(const RemoteWidget& w, bool repeating);
   void decorate(const RemoteWidget& w, Style& s);
 
 private:
-  void adjust(Explorer::DeviceExplorerModel& model, bool repeating);
+  void adjust(Explorer::DeviceExplorerModel& model, const RemoteWidget& w, bool repeating);
   int sync(const Explorer::DeviceExplorerModel& model);
   QModelIndex entry(const Explorer::DeviceExplorerModel& model, int slot) const;
 
@@ -35,9 +33,7 @@ private:
   // Follow insertions and renames, but never retarget a deleted leaf to its successor.
   QPersistentModelIndex m_folder;
   QPersistentModelIndex m_selected;
-  QTimer m_repeat;
-  int m_valueKey{-1};
-  RemoteWidget::Type m_action{};
+  KeyRepeat& m_holds;
   int m_count{1};
   int m_page{};
 };

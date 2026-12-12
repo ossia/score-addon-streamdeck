@@ -1,7 +1,6 @@
 #pragma once
 #include "Layout.hpp"
 
-#include <QBasicTimer>
 #include <QElapsedTimer>
 #include <QPointer>
 
@@ -19,26 +18,27 @@ struct DocumentContext;
 
 namespace StreamDeck
 {
+class KeyRepeat;
 // The host's controller handles expose only scalar values, not their ports or
 // domains. Keep the mapping on this deck so it can be pinned independently.
 class ParameterBank final : public QObject
 {
 public:
-  explicit ParameterBank(const score::DocumentContext& doc);
+  ParameterBank(const score::DocumentContext& doc, KeyRepeat& holds);
   void resize(int width);
   void resetGestures();
-  void release(int key, int columns);
-  void press(const RemoteWidget& w, int row, int delta, int doubleClickIntervalMs);
+  void press(const RemoteWidget& w, int row, int delta, int doubleClickIntervalMs,
+             int columns, bool repeating);
   void decorate(const RemoteWidget& w, int row, bool pressed, Style& s) const;
   Process::ProcessModel* process() const noexcept;
   std::function<void()> onChanged;
 
 private:
-  void timerEvent(QTimerEvent* event) override;
   void followSelection();
   void reload();
   Process::ControlInlet* control(int slot) const;
   const score::DocumentContext& m_doc;
+  KeyRepeat& m_holds;
   QPointer<Process::ProcessModel> m_process;
   std::vector<QPointer<Process::ControlInlet>> m_controls;
   int m_width{1};
@@ -47,8 +47,6 @@ private:
   struct Gesture
   {
     QElapsedTimer time;
-    QBasicTimer repeat;
-    RemoteWidget::Type type{};
     int key{};
     int row{};
     int clicks{};

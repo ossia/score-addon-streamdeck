@@ -1,9 +1,9 @@
 #include "ParameterBank.hpp"
+#include "KeyRepeat.hpp"
 
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Process.hpp>
 
-#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/graphics/widgets/QGraphicsGridChooser.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -13,7 +13,6 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QApplication>
-#include <QTimerEvent>
 
 #include <algorithm>
 #include <array>
@@ -287,8 +286,9 @@ void adjust(Port& port, const W& w, int direction, bool limit)
 }
 }
 
-ParameterBank::ParameterBank(const score::DocumentContext& doc)
+ParameterBank::ParameterBank(const score::DocumentContext& doc, KeyRepeat& holds)
     : m_doc{doc}
+    , m_holds{holds}
 {
   connect(&doc.selectionStack, &score::SelectionStack::currentSelectionChanged,
           this, &ParameterBank::followSelection);
@@ -329,6 +329,9 @@ void ParameterBank::followSelection()
 void ParameterBank::reload()
 {
   resetGestures();
+  m_holds.stop(KeyRepeat::Mapping);
+  m_holds.stop(KeyRepeat::Gain);
+  m_holds.stop(KeyRepeat::Pan);
   m_controls.clear();
   if(m_process)
   {
@@ -364,43 +367,9 @@ void ParameterBank::resize(int width)
 
 void ParameterBank::resetGestures()
 {
+  m_holds.stop(KeyRepeat::Control);
   for(auto& gesture : m_gestures)
-  {
-    gesture.repeat.stop();
     gesture.time.invalidate();
-  }
-}
-
-void ParameterBank::release(int key, int columns)
-{
-  for(auto& gesture : m_gestures)
-    if(gesture.repeat.isActive() && gesture.key + gesture.row * columns == key)
-    {
-      gesture.repeat.stop();
-      return;
-    }
-}
-
-void ParameterBank::timerEvent(QTimerEvent* event)
-{
-  for(int slot = 0; slot < int(m_gestures.size()); ++slot)
-  {
-    auto& gesture = m_gestures[slot];
-    if(gesture.repeat.timerId() != event->timerId())
-      continue;
-
-    auto* p = control(slot);
-    if(!p || m_doc.app.currentDocument() != &m_doc)
-      return gesture.repeat.stop();
-
-    // A hold is a series of steps, not a series of clicks.
-    if(gesture.time.isValid())
-    {
-      gesture.time.invalidate();
-      gesture.repeat.start(75, this);
-    }
-    return adjust(*p, W{gesture.type}, gesture.row == 0 ? 1 : -1, false);
-  }
 }
 
 Port* ParameterBank::control(int slot) const
@@ -409,7 +378,8 @@ Port* ParameterBank::control(int slot) const
   return m_process && index < std::ssize(m_controls) ? m_controls[index].data() : nullptr;
 }
 
-void ParameterBank::press(const W& w, int row, int delta, int doubleClickIntervalMs)
+void ParameterBank::press(
+    const W& w, int row, int delta, int doubleClickIntervalMs, int columns, bool repeating)
 {
   if(w.type == W::SelectionLock)
   {
@@ -427,23 +397,44 @@ void ParameterBank::press(const W& w, int row, int delta, int doubleClickInterva
       case W::NextChannel: ++offset; break;
       default: return;
     }
-    if(offset >= 0 && offset < std::ssize(m_controls))
-      m_offset = offset;
+    if(offset < 0 || offset >= std::ssize(m_controls) || offset == m_offset)
+      return m_holds.stop(KeyRepeat::Mapping);
+    if(!repeating)
+      m_holds.start(w.anchor, KeyRepeat::Mapping, KeyRepeat::Discrete);
+    m_offset = offset;
     return resetGestures();
   }
 
   auto* p = control(w.slot);
   if(!p || !supportsAxis(*p, w.axis()))
-    return;
+    return m_holds.stop(KeyRepeat::Control, w.slot);
   auto& gesture = m_gestures[w.slot];
-  gesture.repeat.stop();
+  const auto type = p->value().get_type();
+  if(repeating)
+  {
+    gesture.time.invalidate();
+    if(type == Type::BOOL || type == Type::IMPULSE)
+      return m_holds.stop(KeyRepeat::Control, w.slot);
+    return adjust(*p, w, row == 0 ? 1 : -1, false);
+  }
+  m_holds.stop(KeyRepeat::Control, w.slot);
   if(delta)
   {
     gesture.time.invalidate();
     return adjust(*p, w, delta, false);
   }
-  if(p->value().get_type() == Type::IMPULSE)
+  if(type == Type::IMPULSE)
     return p->setValue(ossia::impulse{});
+  auto startRepeat = [&] {
+    if(type == Type::BOOL)
+      return;
+    const bool choice = w.type == W::Cycle || type == Type::STRING
+                        || qobject_cast<Process::ComboBox*>(p) || qobject_cast<Process::Enum*>(p);
+    m_holds.start(w.anchor + row * columns, KeyRepeat::Control,
+                  choice ? KeyRepeat::Discrete : KeyRepeat::Continuous, w.slot);
+  };
+  if(w.type == W::Cycle)
+    startRepeat();
   if(w.type == W::Absolute || w.type == W::Cycle)
     return adjust(*p, w, 1, false);
 
@@ -463,11 +454,8 @@ void ParameterBank::press(const W& w, int row, int delta, int doubleClickInterva
       gesture.time.invalidate();
     if(direction)
     {
-      if(clicks == 1 && p->value().get_type() != Type::BOOL)
-      {
-        gesture.type = w.type;
-        gesture.repeat.start(300, this);
-      }
+      if(clicks == 1)
+        startRepeat();
       return adjust(*p, w, direction, clicks == 2);
     }
     if(clicks == 2)
@@ -482,7 +470,10 @@ void ParameterBank::press(const W& w, int row, int delta, int doubleClickInterva
   if(clicks == 2)
     return reset(*p);
   if(w.type == W::Compact)
+  {
+    startRepeat();
     adjust(*p, w, 1, false);
+  }
   else if(auto b = p->value().target<bool>())
     p->setValue(!*b);
 }

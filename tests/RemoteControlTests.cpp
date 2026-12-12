@@ -348,6 +348,7 @@ TEST_CASE("Device navigation selects without writing and forgets removed paramet
     auto flag = folder->create_child("flag")->create_parameter(ossia::val_type::BOOL);
     gain->set_value(7);
     flag->set_value(false);
+    folder->create_child("level")->create_parameter(ossia::val_type::FLOAT);
     Device::Node dev{local->settings(), nullptr};
     dev.push_back(Device::ToDeviceExplorer(*folder));
     if(!tree.replaceDevice(std::move(dev)))
@@ -372,6 +373,13 @@ TEST_CASE("Device navigation selects without writing and forgets removed paramet
     tap(0);
     tap(0);
     REQUIRE(deck.face(0).text.contains("gain"));
+    deck.press(1, true);
+    CHECK(deck.face(0).text.contains("flag"));
+    REQUIRE(score::test::wait_until([&] { return deck.face(0).text.contains("level"); }, 1200));
+    deck.press(1, false);
+    deck.press(2, true);
+    REQUIRE(score::test::wait_until([&] { return deck.face(0).text.contains("gain"); }, 1200));
+    deck.press(2, false);
     gain->set_value(12);
     tap(0);
     CHECK(deck.face(0).text.contains("12"));
@@ -478,6 +486,56 @@ TEST_CASE("Held control keys repeat steps until release or remapping")
     score::test::run_events_for(420);
     CHECK(proc.wave.value() == ossia::value{1});
     deck.press(0, false);
+  });
+}
+
+TEST_CASE("Held keys step independently and navigation never counts as a click")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    ControlProcess proc{&score::test::base_interval(*doc)};
+    doc->context().selectionStack.pushNewSelection({&proc.voices});
+    StreamDeck::Engine deck{
+        doc->context(), *StreamDeck::findModel(StreamDeck::elgato_vendor_id, 0x0080)};
+    StreamDeck::Page page;
+    page.widgets = {{W::Compact, 0}, {W::Cycle, 1, 1}, {W::Brighter, 2}, {W::Dimmer, 3},
+                    {W::NextBank, 4}, {W::PreviousBank, 5}, {W::NextChannel, 6},
+                    {W::PreviousChannel, 7}};
+    deck.setLayout({{page}});
+    deck.press(0, true);
+    deck.press(1, true);
+    deck.press(2, true);
+    CHECK(proc.voices.value() == ossia::value{1});
+    CHECK(proc.wave.value() == ossia::value{1});
+    CHECK(deck.brightness() == 80);
+    REQUIRE(score::test::wait_until([&] { return deck.brightness() == 100; }, 1200));
+    deck.press(2, false);
+    CHECK(proc.voices.value().get<int>() >= 2);
+    REQUIRE(score::test::wait_until([&] { return proc.wave.value() == ossia::value{25}; }, 1000));
+    deck.press(0, false);
+    const auto stopped = proc.voices.value();
+    REQUIRE(score::test::wait_until([&] { return proc.wave.value() == ossia::value{9}; }, 1000));
+    deck.press(1, false);
+    CHECK(proc.voices.value() == stopped);
+    deck.press(3, true);
+    REQUIRE(score::test::wait_until([&] { return deck.brightness() <= 70; }, 1200));
+    deck.press(3, false);
+
+    auto navigate = [&](int key, const char* destination) {
+      deck.press(key, true);
+      REQUIRE(score::test::wait_until(
+          [&] { return deck.face(0).text.contains(destination); }, 1500));
+      deck.press(key, false);
+    };
+    navigate(4, "Position");
+    navigate(5, "Voices");
+    navigate(6, "Time");
+    navigate(7, "Voices");
+    deck.press(0, true);
+    const auto before = proc.voices.value();
+    deck.setDeck({});
+    score::test::run_events_for(450);
+    CHECK(proc.voices.value() == before);
   });
 }
 
@@ -826,6 +884,33 @@ Script {
     CHECK(js->muted());
     hit(3);
     CHECK_FALSE(js->muted());
+    strips.press(0, true);
+    strips.press(2, true);
+    strips.press(3, true);
+    const auto initialPan = outlet->pan()[0];
+    REQUIRE(score::test::wait_until(
+        [&] { return outlet->gain() < .9 && outlet->pan()[0] > initialPan; }, 1200));
+    strips.press(0, false);
+    strips.press(2, false);
+    strips.press(3, false);
+    CHECK(js->muted());
+    hit(3);
+    StreamDeck::Page reverse;
+    reverse.widgets = {{W::GainUp, 0}, {W::PanRight, 1}, {W::Compact, 2, 4}};
+    strips.setLayout({{reverse}});
+    strips.press(0, true);
+    strips.press(1, true);
+    strips.press(2, true);
+    const auto firstGain = outlet->gain();
+    const auto firstPan = outlet->pan()[0];
+    REQUIRE(score::test::wait_until(
+        [&] { return outlet->gain() > firstGain && outlet->pan()[0] < firstPan; }, 1200));
+    strips.press(0, false);
+    strips.press(1, false);
+    strips.press(2, false);
+    CHECK(keys == 4);
+    strips.setLayout({{audio}});
+    hit(1);
     CHECK(strips.face(5).text == QStringLiteral("00:00:00:00"));
     CHECK(strips.face(13).text.contains(QStringLiteral("Offline")));
 #if defined(STREAMDECK_RECORDING)
@@ -837,10 +922,15 @@ Script {
     auto* itv = exec.execution_interval();
     REQUIRE(itv);
     const auto speed = itv->duration.speed();
-    hit(6);
-    CHECK(itv->duration.speed() > speed);
-    hit(7);
-    CHECK(std::abs(itv->duration.speed() - speed) < 1.e-6);
+    strips.press(6, true);
+    const auto faster = itv->duration.speed();
+    CHECK(faster > speed);
+    REQUIRE(score::test::wait_until([&] { return itv->duration.speed() > faster; }, 1200));
+    strips.press(6, false);
+    strips.press(7, true);
+    REQUIRE(score::test::wait_until(
+        [&] { return std::abs(itv->duration.speed() - speed) < 1.e-6; }, 1200));
+    strips.press(7, false);
 #endif
     hit(8);
     CHECK(score::test::control_named(*js, QStringLiteral("Gain")).value() == ossia::value{2.f});
