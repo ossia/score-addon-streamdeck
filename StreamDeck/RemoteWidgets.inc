@@ -1,7 +1,7 @@
 // Type, palette group, persistent ID, label and inspector help.
 DECK_WIDGET(Compact, Controls, "control", "Single key", "Press to step up or toggle. Double-click for the initial value, triple-click for the minimum.")
-DECK_WIDGET(Pair, Controls, "pair", "Two keys", "Press + or − to step. Double-click + for the maximum or − for the minimum.")
-DECK_WIDGET(Strip, Controls, "strip", "Three keys", "Press + or − to step. Double-click the top, middle or bottom for the maximum, initial value or minimum.")
+DECK_WIDGET(Pair, Controls, "pair", "Two keys", "Tap + or − to step, hold to repeat. Double-click + for the maximum or − for the minimum.")
+DECK_WIDGET(Strip, Controls, "strip", "Three keys", "Tap + or − to step, hold to repeat. Double-click the top, middle or bottom for the maximum, initial value or minimum.")
 DECK_WIDGET(Encoder, Controls, "encoder", "Control dial", "Turn to adjust. Press to toggle or trigger. Double-click for the initial value, triple-click for the minimum.")
 DECK_WIDGET(Fine, Controls, "fine", "Fine ±", "Step by 1% of the range or one integer. Double-click for the limits.")
 DECK_WIDGET(Coarse, Controls, "coarse", "Coarse ±", "Step by 25% of the range or one integer or choice. Double-click for the limits.")

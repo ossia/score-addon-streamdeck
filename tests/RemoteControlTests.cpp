@@ -28,6 +28,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <score_test/App.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Process.hpp>
 
 #include <catch2/catch_message.hpp>
@@ -395,6 +396,61 @@ TEST_CASE("Device navigation selects without writing and forgets removed paramet
     CHECK(deck.face(0).text.contains("deckTest"));
     tap(7);
     CHECK(deck.face(6).text.contains("Devices"));
+  });
+}
+
+TEST_CASE("Held control keys repeat steps until release or remapping")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    ControlProcess proc{&score::test::base_interval(*doc)};
+    doc->context().selectionStack.pushNewSelection({&proc.voices});
+    StreamDeck::Engine deck{
+        doc->context(), *StreamDeck::findModel(StreamDeck::elgato_vendor_id, 0x0080)};
+    StreamDeck::Layout layout;
+    layout.doubleClickIntervalMs = 2000;
+    layout.pages.resize(2);
+    layout.pages[0].widgets = {{W::Pair, 0}, {W::Strip, 1}, {W::NextChannel, 2}};
+    layout.pages[1].widgets = {{W::Pair, 0}};
+    deck.setLayout(layout);
+    auto voices = [&] { return proc.voices.value().get<int>(); };
+
+    deck.press(0, true);
+    CHECK(voices() == 1);
+    REQUIRE(score::test::wait_until([&] { return voices() >= 3; }, 1500));
+    deck.press(0, false);
+    const int up = voices();
+    CHECK(up < 16);
+    score::test::run_events_for(180);
+    CHECK(voices() == up);
+
+    // Even with a long double-click interval a new tap after a hold is a step.
+    deck.press(0, true);
+    deck.press(0, false);
+    CHECK(voices() == up + 1);
+    proc.voices.setValue(12);
+    deck.press(11, true);
+    CHECK(voices() == 11);
+    REQUIRE(score::test::wait_until([&] { return voices() <= 9; }, 1500));
+    deck.press(11, false);
+    const int down = voices();
+    CHECK(down > 0);
+    score::test::run_events_for(180);
+    CHECK(voices() == down);
+
+    deck.press(0, true);
+    deck.press(2, true);
+    deck.press(2, false);
+    score::test::run_events_for(420);
+    CHECK(voices() == down + 1);
+    CHECK(proc.wave.value() == ossia::value{9});
+    deck.press(0, false);
+    deck.press(0, true);
+    CHECK(proc.wave.value() == ossia::value{1});
+    deck.setPage(1);
+    score::test::run_events_for(420);
+    CHECK(proc.wave.value() == ossia::value{1});
+    deck.press(0, false);
   });
 }
 

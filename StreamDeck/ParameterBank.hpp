@@ -1,6 +1,7 @@
 #pragma once
 #include "Layout.hpp"
 
+#include <QBasicTimer>
 #include <QElapsedTimer>
 #include <QPointer>
 
@@ -25,13 +26,15 @@ class ParameterBank final : public QObject
 public:
   explicit ParameterBank(const score::DocumentContext& doc);
   void resize(int width);
-  void resetClicks();
+  void resetGestures();
+  void release(int key, int columns);
   void press(const RemoteWidget& w, int row, int delta, int doubleClickIntervalMs);
   void decorate(const RemoteWidget& w, int row, bool pressed, Style& s) const;
   Process::ProcessModel* process() const noexcept;
   std::function<void()> onChanged;
 
 private:
+  void timerEvent(QTimerEvent* event) override;
   void followSelection();
   void reload();
   Process::ControlInlet* control(int slot) const;
@@ -44,6 +47,8 @@ private:
   struct Gesture
   {
     QElapsedTimer time;
+    QBasicTimer repeat;
+    RemoteWidget::Type type{};
     int key{};
     int row{};
     int clicks{};

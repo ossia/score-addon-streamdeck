@@ -3,6 +3,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Process.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/graphics/widgets/QGraphicsGridChooser.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -12,6 +13,7 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QApplication>
+#include <QTimerEvent>
 
 #include <algorithm>
 #include <array>
@@ -326,7 +328,7 @@ void ParameterBank::followSelection()
 
 void ParameterBank::reload()
 {
-  resetClicks();
+  resetGestures();
   m_controls.clear();
   if(m_process)
   {
@@ -360,10 +362,45 @@ void ParameterBank::resize(int width)
   }
 }
 
-void ParameterBank::resetClicks()
+void ParameterBank::resetGestures()
 {
   for(auto& gesture : m_gestures)
+  {
+    gesture.repeat.stop();
     gesture.time.invalidate();
+  }
+}
+
+void ParameterBank::release(int key, int columns)
+{
+  for(auto& gesture : m_gestures)
+    if(gesture.repeat.isActive() && gesture.key + gesture.row * columns == key)
+    {
+      gesture.repeat.stop();
+      return;
+    }
+}
+
+void ParameterBank::timerEvent(QTimerEvent* event)
+{
+  for(int slot = 0; slot < int(m_gestures.size()); ++slot)
+  {
+    auto& gesture = m_gestures[slot];
+    if(gesture.repeat.timerId() != event->timerId())
+      continue;
+
+    auto* p = control(slot);
+    if(!p || m_doc.app.currentDocument() != &m_doc)
+      return gesture.repeat.stop();
+
+    // A hold is a series of steps, not a series of clicks.
+    if(gesture.time.isValid())
+    {
+      gesture.time.invalidate();
+      gesture.repeat.start(75, this);
+    }
+    return adjust(*p, W{gesture.type}, gesture.row == 0 ? 1 : -1, false);
+  }
 }
 
 Port* ParameterBank::control(int slot) const
@@ -392,13 +429,14 @@ void ParameterBank::press(const W& w, int row, int delta, int doubleClickInterva
     }
     if(offset >= 0 && offset < std::ssize(m_controls))
       m_offset = offset;
-    return resetClicks();
+    return resetGestures();
   }
 
   auto* p = control(w.slot);
   if(!p || !supportsAxis(*p, w.axis()))
     return;
   auto& gesture = m_gestures[w.slot];
+  gesture.repeat.stop();
   if(delta)
   {
     gesture.time.invalidate();
@@ -424,7 +462,14 @@ void ParameterBank::press(const W& w, int row, int delta, int doubleClickInterva
     if(clicks == 2)
       gesture.time.invalidate();
     if(direction)
+    {
+      if(clicks == 1 && p->value().get_type() != Type::BOOL)
+      {
+        gesture.type = w.type;
+        gesture.repeat.start(300, this);
+      }
       return adjust(*p, w, direction, clicks == 2);
+    }
     if(clicks == 2)
       reset(*p);
     return;

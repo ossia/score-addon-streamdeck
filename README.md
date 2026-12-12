@@ -17,7 +17,7 @@ Use **Page presets → Save current page…** or right-click a page and choose *
 Select a process in score to map its controls. **Pin process** keeps this deck on that process as you select other things. Press **Unpin** to follow the selection again. Slot 1 is the first control in the bank; reuse a slot to mirror a control. Bank buttons move by the highest assigned slot on the current page; channel buttons move one control. Vectors and string choices follow the scalar slots. Controls that rebuild the process's ports are excluded.
 
 - **1 key:** press to increment or toggle. Double-click for the initial value, triple-click for the minimum.
-- **2 keys:** + above, − below. Press to step by 10% of a continuous range. Double-click + for the maximum or − for the minimum.
+- **2 keys:** + above, − below. Tap to step by 10% of a continuous range. Hold either key to repeat after 300 ms, then every 75 ms. Double-click + for the maximum or − for the minimum.
 - **3 keys:** same, with the current value in the middle. Double-click the middle to restore the initial value.
 - **Dial:** turn to adjust, press to toggle. Double- and triple-press work as on a single key.
 - **Bangs** fire once on every press, even in rapid succession.

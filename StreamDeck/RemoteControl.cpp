@@ -59,8 +59,7 @@ RemoteControl::RemoteControl(const score::DocumentContext& doc, Engine& engine)
 void RemoteControl::pageChanged()
 {
   m_audio.hide();
-  bank.resetClicks();
-  m_playback.stopJog();
+  stopRepeats();
   m_confirmation.invalidate();
   int controls = 0, entries = 0;
   for(const auto& w : m_engine.layout().pages[m_engine.page()].widgets)
@@ -76,8 +75,15 @@ void RemoteControl::pageChanged()
     m_tree.resize(entries);
 }
 
+void RemoteControl::stopRepeats()
+{
+  bank.resetGestures();
+  m_playback.stopJog();
+}
+
 void RemoteControl::release(int key)
 {
+  bank.release(key, m_engine.model().columns);
   m_playback.release(key);
 }
 
