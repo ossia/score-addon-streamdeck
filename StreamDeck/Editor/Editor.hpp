@@ -13,7 +13,9 @@ class QComboBox;
 class QLabel;
 class QListWidget;
 class QSlider;
+class QSpinBox;
 class QSplitter;
+class QTabWidget;
 class QPushButton;
 namespace score
 {
@@ -25,6 +27,7 @@ namespace StreamDeck
 class ButtonEditor;
 class DeckDevice;
 class DeckView;
+class WidgetPalette;
 struct Model;
 
 class Editor final : public QWidget
@@ -40,6 +43,7 @@ public:
 
 protected:
   void closeEvent(QCloseEvent* e) override;
+  void showEvent(QShowEvent* e) override;
 
 private:
   void build();
@@ -54,6 +58,9 @@ private:
 
   void refreshStatus();
   void refreshPages();
+  void refreshPresets();
+  void savePagePreset();
+  void addPresetPage();
   void refreshFaces();
   void refreshInspector();
 
@@ -65,6 +72,8 @@ private:
   void selectFace(int face);
   void onPressed(int face, bool down);
   void onMove(int from, int to, bool copy);
+  void placeWidget(int type, int anchor, int moving, int copying = -1);
+  void removeWidget();
   void onAddress(int key, const QString& address);
   void onImage(int key, const QString& path);
   void onContextMenu(int face, QPoint global);
@@ -72,7 +81,7 @@ private:
   void onDialEdited();
   void setButton(int key, const Button& b);
 
-  void addPage();
+  void addPage(Page page);
   void removePage();
   void duplicatePage();
   void movePage(int delta);
@@ -96,7 +105,13 @@ private:
   QPushButton* m_test{};
   QSlider* m_brightness{};
   QLabel* m_brightnessValue{};
+  QSpinBox* m_clickInterval{};
   QListWidget* m_pages{};
+  QTabWidget* m_tabs{};
+  QListWidget* m_presetList{};
+  const Model* m_presetModel{};
+  std::vector<Page> m_presets;
+  WidgetPalette* m_palette{};
   QPushButton* m_pageUp{};
   QPushButton* m_pageDown{};
   QPushButton* m_pageRemove{};

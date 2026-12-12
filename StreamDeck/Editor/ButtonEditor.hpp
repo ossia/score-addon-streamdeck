@@ -7,6 +7,7 @@
 #include <verdigris>
 
 class QComboBox;
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
@@ -51,6 +52,8 @@ public:
       const QString& title, const Button& b, QStringList pages, QString defaultName);
   void showDial(
       const QString& title, const Dial& d, QStringList pages, QString defaultName);
+  void showWidget(const RemoteWidget& widget, const QStringList& pages);
+  void applyWidgetOptions(RemoteWidget& widget) const;
   void showMessage(const QString& text);
   void setScriptError(const QString& error);
 
@@ -59,6 +62,8 @@ public:
 
   void buttonChanged() W_SIGNAL(buttonChanged);
   void dialChanged() W_SIGNAL(dialChanged);
+  void widgetChanged() W_SIGNAL(widgetChanged);
+  void removeWidgetRequested() W_SIGNAL(removeWidgetRequested);
 
 private:
   QWidget* makeButtonForm();
@@ -68,6 +73,15 @@ private:
   const score::DocumentContext& m_ctx;
   QStackedWidget* m_stack{};
   QLabel* m_message{};
+  QLabel* m_widgetTitle{};
+  QLabel* m_widgetHelp{};
+  QSpinBox* m_slot{};
+  QSpinBox* m_option{};
+  QSpinBox* m_morphSource{};
+  QSpinBox* m_morphDestination{};
+  QComboBox* m_destination{};
+  QComboBox* m_deviceName{};
+  QCheckBox* m_confirm{};
 
   QLabel* m_buttonTitle{};
   QLabel* m_buttonError{};

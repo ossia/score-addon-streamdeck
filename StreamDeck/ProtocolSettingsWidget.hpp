@@ -28,8 +28,8 @@ private:
 
   QLineEdit* m_name{};
   QComboBox* m_decks{};
-  QComboBox* m_mode{};
   QSpinBox* m_brightness{};
+  QSpinBox* m_clickInterval{};
   QDoubleSpinBox* m_rate{};
   QLabel* m_details{};
   Device::DeviceSettings m_settings;

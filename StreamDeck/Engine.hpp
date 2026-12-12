@@ -3,7 +3,6 @@
 #include <StreamDeck/Model.hpp>
 
 #include <QObject>
-#include <QPointer>
 #include <QTimer>
 
 #include <functional>
@@ -70,9 +69,6 @@ public:
   void shutdown();
 
   void setDeck(std::shared_ptr<Deck> deck);
-  //! While set, the remote control draws the keys and gets the presses.
-  void setRemoteControl(RemoteControl* rc);
-  void display(int face, const Style& s);
 
   std::function<void(int key, bool pressed)> onKey;
   std::function<void(int page, int key, bool pressed)> onButton;
@@ -85,6 +81,11 @@ public:
   void layoutChanged() W_SIGNAL(layoutChanged);
 
 private:
+  friend class RemoteControl;
+  void back();
+  void shift(int key, int page);
+  void showPage(int page);
+
   struct KeyState
   {
     bool down{};
@@ -93,7 +94,11 @@ private:
     int generation{};
   };
 
-  void refresh();
+  void mapWidgets();
+  const RemoteWidget* widget(int page, int face) const;
+  void display(int face, const Style& s);
+  Style computeStyle(int page, int face);
+  void refresh(bool includeWidgets = true);
   void fire(int page, int key, bool down);
   Style computeFace(int page, int key);
   Style computeDial(int page, int dial);
@@ -108,6 +113,9 @@ private:
   const Model& m_model;
   Layout m_layout;
   int m_page{};
+  int m_backPage{};
+  int m_shiftKey{-1};
+  int m_shiftOrigin{};
   int m_brightness{70};
 
   std::vector<Style> m_displayed;
@@ -121,7 +129,8 @@ private:
   bool m_refreshAgain{};
 
   std::shared_ptr<Deck> m_deck;
-  QPointer<RemoteControl> m_remote;
+  std::shared_ptr<RemoteControl> m_remote;
+  std::vector<int> m_widgetIndices;
   QTimer m_timer;
 };
 }

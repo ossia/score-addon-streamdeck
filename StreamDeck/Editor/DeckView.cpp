@@ -23,6 +23,7 @@ namespace StreamDeck
 namespace
 {
 constexpr const char* key_mime = "application/x-score-streamdeck-key";
+constexpr const char* widget_mime = "application/x-score-streamdeck-widget";
 
 std::optional<QString> droppedAddress(const QMimeData& mime)
 {
@@ -49,6 +50,74 @@ bool isImage(const QString& path)
 }
 }
 
+WidgetPalette::WidgetPalette(QWidget* parent)
+    : QListWidget{parent}
+{
+  setDragDropMode(DragOnly);
+  setDefaultDropAction(Qt::CopyAction);
+  setEditTriggers(NoEditTriggers);
+  setSpacing(1);
+  std::optional<RemoteWidget::Group> group;
+  for(int i = 0; i < RemoteWidget::Count; ++i)
+  {
+    const RemoteWidget w{RemoteWidget::Type(i)};
+    if(!w.available())
+      continue;
+    if(group != w.group())
+    {
+      group = w.group();
+      auto header = new QListWidgetItem{w.category(), this};
+      auto font = header->font();
+      font.setBold(true);
+      header->setFont(font);
+      header->setFlags(Qt::ItemIsEnabled);
+    }
+    auto item = new QListWidgetItem{w.title(), this};
+    item->setData(Qt::UserRole, i);
+    item->setToolTip(w.description());
+  }
+}
+
+void WidgetPalette::setModelGeometry(const Model& model)
+{
+  m_geometry = &model;
+  filter(m_filter);
+}
+
+void WidgetPalette::filter(const QString& text)
+{
+  m_filter = text;
+  QListWidgetItem* header{};
+  for(int i = 0; i < count(); ++i)
+  {
+    auto entry = item(i);
+    const auto data = entry->data(Qt::UserRole);
+    if(!data.isValid())
+    {
+      header = entry;
+      header->setHidden(true);
+      continue;
+    }
+    const RemoteWidget w{RemoteWidget::Type(data.toInt())};
+    const bool fits = !m_geometry || (w.height() <= m_geometry->rows
+                                     && (!w.dial() || m_geometry->encoders));
+    const bool match = text.isEmpty() || entry->text().contains(text, Qt::CaseInsensitive)
+                       || header->text().contains(text, Qt::CaseInsensitive);
+    entry->setHidden(!fits || !match);
+    if(fits && match)
+      header->setHidden(false);
+  }
+}
+
+QMimeData* WidgetPalette::mimeData(const QList<QListWidgetItem*>& items) const
+{
+  if(items.isEmpty())
+    return nullptr;
+  auto mime = new QMimeData;
+  mime->setData(widget_mime, QByteArray::number(items.front()->data(Qt::UserRole).toInt()));
+  return mime;
+}
+
 DeckView::DeckView(QWidget* parent)
     : QWidget{parent}
 {
@@ -61,8 +130,17 @@ DeckView::DeckView(QWidget* parent)
 void DeckView::setModel(const Model* m)
 {
   m_model = m;
+  m_page = nullptr;
   m_selected = -1;
   updateGeometry();
+  update();
+}
+
+void DeckView::setPage(const Page* page)
+{
+  m_page = page;
+  m_dropTarget = -1;
+  m_dragFace = -1;
   update();
 }
 
@@ -90,6 +168,12 @@ void DeckView::setSelected(int face)
 
 void DeckView::setTestMode(bool t)
 {
+  if(!t && m_testPressed >= 0)
+  {
+    pressed(m_testPressed, false);
+    m_testPressed = -1;
+  }
+  m_dragFace = -1;
   m_test = t;
   setCursor(t ? Qt::PointingHandCursor : Qt::ArrowCursor);
   update();
@@ -203,11 +287,21 @@ void DeckView::paintEvent(QPaintEvent*)
   }
 
   const auto g = geometry();
-  p.setPen(Qt::NoPen);
+  p.setPen(m_test ? QPen{QColor{0x38, 0xd6, 0xad}, 3} : QPen{Qt::NoPen});
   p.setBrush(QColor{0x14, 0x14, 0x16});
   p.drawRoundedRect(g.body, 10, 10);
 
   const QColor accent{0xf0, 0xa0, 0x20};
+  const int selectedWidget = m_page ? m_page->widgetAt(*m_model, m_selected) : -1;
+  auto selected = [&](int face) {
+    return face == m_selected || (selectedWidget >= 0
+        && m_page->widgetAt(*m_model, face) == selectedWidget);
+  };
+  auto dropping = [&](int face) {
+    const int d = face - m_dropTarget;
+    return m_dropTarget >= 0 && d >= 0 && d < m_dropHeight * m_model->columns
+           && d % m_model->columns == 0;
+  };
   for(int i = 0; i < int(g.faces.size()); i++)
   {
     const auto r = g.faces[i];
@@ -224,10 +318,10 @@ void DeckView::paintEvent(QPaintEvent*)
     p.restore();
 
     p.setBrush(Qt::NoBrush);
-    if(i == m_selected)
+    if(dropping(i))
+      p.setPen(QPen{accent, 3, Qt::DashLine});
+    else if(selected(i))
       p.setPen(QPen{accent, 3});
-    else if(i == m_dropTarget)
-      p.setPen(QPen{accent, 2, Qt::DashLine});
     else
       p.setPen(QPen{QColor{0x40, 0x40, 0x46}, 1});
     p.drawRoundedRect(r, std::min(r.width(), r.height()) * 0.08, std::min(r.width(), r.height()) * 0.08);
@@ -240,10 +334,15 @@ void DeckView::paintEvent(QPaintEvent*)
     grad.setColorAt(0, QColor{0x50, 0x50, 0x56});
     grad.setColorAt(1, QColor{0x26, 0x26, 0x2a});
     p.setBrush(grad);
-    p.setPen(QPen{
-        m_model->keyCount() + i == m_selected ? accent : QColor{0x40, 0x40, 0x46},
-        m_model->keyCount() + i == m_selected ? 3. : 1.});
+    const int face = m_model->keyCount() + i;
+    const bool highlight = selected(face) || dropping(face);
+    p.setPen(QPen{highlight ? accent : QColor{0x40, 0x40, 0x46},
+                  highlight ? 3. : 1., dropping(face) ? Qt::DashLine : Qt::SolidLine});
     p.drawEllipse(r);
+    if(!m_model->hasLcd() && face < std::ssize(m_faces) && m_page
+       && m_page->widgetAt(*m_model, face) >= 0)
+      p.drawImage(r.adjusted(r.width() * .17, r.height() * .17,
+                             -r.width() * .17, -r.height() * .17), m_faces[face]);
   }
 
 }
@@ -276,7 +375,8 @@ void DeckView::mousePressEvent(QMouseEvent* e)
 
 void DeckView::mouseMoveEvent(QMouseEvent* e)
 {
-  if(m_test || m_dragFace < 0 || !m_model || m_dragFace >= m_model->keyCount())
+  if(m_test || m_dragFace < 0 || !m_model || !m_page
+     || (m_dragFace >= m_model->keyCount() && m_page->widgetAt(*m_model, m_dragFace) < 0))
     return;
   if((e->position() - m_dragStart).manhattanLength() < QApplication::startDragDistance())
     return;
@@ -316,8 +416,6 @@ void DeckView::wheelEvent(QWheelEvent* e)
 
 void DeckView::contextMenuEvent(QContextMenuEvent* e)
 {
-  if(m_test)
-    return;
   const int f = faceAt(e->pos());
   if(f < 0)
     return;
@@ -333,28 +431,80 @@ void DeckView::contextMenuEvent(QContextMenuEvent* e)
 void DeckView::dragEnterEvent(QDragEnterEvent* e)
 {
   const auto& mime = *e->mimeData();
-  if(mime.hasFormat(key_mime) || mime.hasUrls() || mime.hasFormat(score::mime::nodelist())
-     || mime.hasFormat(score::mime::messagelist()))
+  if(m_page && (mime.hasFormat(widget_mime) || mime.hasFormat(key_mime)
+      || mime.hasUrls() || mime.hasFormat(score::mime::nodelist())
+      || mime.hasFormat(score::mime::messagelist())))
     e->acceptProposedAction();
 }
 
 void DeckView::dragMoveEvent(QDragMoveEvent* e)
 {
-  const int f = faceAt(e->position());
-  const bool ok = m_model && f >= 0 && f < m_model->keyCount();
-  if(f != m_dropTarget)
-  {
-    m_dropTarget = ok ? f : -1;
-    update();
-  }
-  if(!ok)
-  {
-    e->ignore();
+  e->ignore();
+  m_dropTarget = -1;
+  m_dropWidget.reset();
+  m_moving = m_copying = -1;
+  update();
+  if(!m_page || !m_model)
     return;
+
+  const auto& mime = *e->mimeData();
+  const int f = faceAt(e->position());
+  if(f < 0)
+    return;
+  const int keys = m_model->keyCount();
+  int anchor = f;
+  if(mime.hasFormat(widget_mime))
+  {
+    bool ok{};
+    const int type = mime.data(widget_mime).toInt(&ok);
+    if(!ok || type < 0 || type >= RemoteWidget::Count)
+      return;
+    m_dropWidget = RemoteWidget{RemoteWidget::Type(type)};
+    e->setDropAction(Qt::CopyAction);
   }
-  if(e->mimeData()->hasFormat(key_mime))
-    e->setDropAction(
-        e->modifiers() & Qt::ControlModifier ? Qt::CopyAction : Qt::MoveAction);
+  else if(mime.hasFormat(key_mime))
+  {
+    bool ok{};
+    const int from = mime.data(key_mime).toInt(&ok);
+    if(!ok || from < 0 || from >= keys + m_model->encoders)
+      return;
+    const bool copy = e->modifiers() & Qt::ControlModifier;
+    const int i = m_page->widgetAt(*m_model, from);
+    if(i >= 0)
+    {
+      m_dropWidget = m_page->widgets[i];
+      anchor -= from - m_dropWidget->first(*m_model);
+      if(copy)
+        m_copying = i;
+      else
+        m_moving = i;
+    }
+    else if(from >= keys)
+      return;
+    e->setDropAction(copy ? Qt::CopyAction : Qt::MoveAction);
+  }
+
+  if(m_dropWidget)
+  {
+    auto& w = *m_dropWidget;
+    if(w.dial() != (f >= keys))
+      return;
+    w.anchor = w.dial() ? f - keys : anchor;
+    if(!m_page->canDrop(*m_model, w, m_copying))
+      return;
+  }
+  else if(f >= keys)
+    return;
+
+  m_dropTarget = anchor;
+  m_dropHeight = m_dropWidget ? m_dropWidget->height() : 1;
+  e->accept();
+}
+
+void DeckView::dragLeaveEvent(QDragLeaveEvent* e)
+{
+  m_dropTarget = -1;
+  update();
   e->accept();
 }
 
@@ -363,9 +513,16 @@ void DeckView::dropEvent(QDropEvent* e)
   const int f = m_dropTarget;
   m_dropTarget = -1;
   update();
-  if(f < 0)
+  if(f < 0 || !m_page)
     return;
 
+  if(m_dropWidget)
+  {
+    e->setDropAction(m_moving < 0 ? Qt::CopyAction : Qt::MoveAction);
+    e->accept();
+    widgetDropped(m_dropWidget->type, m_dropWidget->anchor, m_moving, m_copying);
+    return;
+  }
   const auto& mime = *e->mimeData();
   if(mime.hasFormat(key_mime))
   {

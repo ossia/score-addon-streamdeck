@@ -10,17 +10,10 @@ namespace StreamDeck
 {
 struct SpecificSettings
 {
-  enum Mode : int
-  {
-    Buttons = 0,
-    RemoteControl = 1
-  };
-
   QString path;
   QString serial;
   int vendorId{elgato_vendor_id};
   int productId{};
-  int mode{Buttons};
   int brightness{70};
   double rate{30.};
   Layout layout;

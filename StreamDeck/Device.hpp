@@ -14,7 +14,6 @@ namespace StreamDeck
 class Deck;
 class Engine;
 class FrameSink;
-class RemoteControl;
 class deck_device;
 struct Model;
 
@@ -46,13 +45,11 @@ private:
   void attachHardware();
   void detachHardware();
   void onUnplugged();
-  void setupRemoteControl(bool on);
   bool updateDeckAddresses();
 
   std::unique_ptr<Engine> m_engine;
   std::shared_ptr<FrameSink> m_sink;
   std::shared_ptr<Deck> m_hardware;
-  std::unique_ptr<RemoteControl> m_remote;
   std::unique_ptr<deck_device> m_dev;
   QTimer m_replug;
 };

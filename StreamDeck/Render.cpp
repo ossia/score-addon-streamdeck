@@ -98,7 +98,16 @@ QImage renderStyle(const Style& s, QSize size, ImageCache& cache)
   if(!s.text.isEmpty())
   {
     const int margin = std::max(2, size.width() / 16);
-    const QRect area = img.rect().adjusted(margin, margin, -margin, -margin);
+    QRect area = img.rect().adjusted(margin, margin, -margin, -margin);
+    if(s.progress >= 0)
+    {
+      const int h = std::max(2, area.height() / 8);
+      QRect bar{area.x(), area.bottom() - h - margin, area.width(), h};
+      p.fillRect(bar, QColor{0x38, 0x38, 0x38});
+      bar.setWidth(qRound(bar.width() * s.progress / 100.));
+      p.fillRect(bar, s.textColor);
+      area.setBottom(bar.top() - margin);
+    }
     int flags = Qt::AlignHCenter | Qt::TextWordWrap;
     switch(s.align)
     {
