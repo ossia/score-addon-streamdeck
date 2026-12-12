@@ -16,7 +16,7 @@ public:
   RemoteControl(const score::DocumentContext& doc, Engine& engine);
   void pageChanged();
   void release(int key);
-  void stopJog() { m_playback.stopJog(); }
+  void stopRepeats();
   void press(RemoteWidget widget, int row, int delta = 0);
   Style style(const RemoteWidget& widget, int row, bool pressed, bool live);
   ParameterBank bank;

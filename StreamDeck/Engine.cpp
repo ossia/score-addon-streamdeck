@@ -207,7 +207,7 @@ void Engine::setDeck(std::shared_ptr<Deck> deck)
   if(!m_deck)
   {
     if(m_remote)
-      m_remote->stopJog();
+      m_remote->stopRepeats();
     return;
   }
   m_deck->setBrightness(m_brightness);
