@@ -46,7 +46,7 @@ ossia::net::parameter_base* parameter(const Tree& model, const Device::Node& nod
   return p && Device::hasEditableValue(p->get_type()) ? p : nullptr;
 }
 
-QString displayValue(const ossia::value& value)
+QString treeValue(const ossia::value& value)
 {
   if(auto str = value.target<std::string>())
     return State::convert::stringCellText(QByteArray::fromRawData(str->data(), str->size()));
@@ -244,7 +244,7 @@ void DeviceTreeWidgets::decorate(const W& w, Style& s)
         if(addr->value.valid())
         {
           if(auto p = parameter(*model, node))
-            s.text += QChar('\n') + displayValue(p->value());
+            s.text += QChar('\n') + treeValue(p->value());
           else
             s.text += QObject::tr("\nOffline");
         }

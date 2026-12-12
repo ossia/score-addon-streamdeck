@@ -27,13 +27,13 @@ jobs:
           - {
               name: "Windows",
               os: windows-latest,
-              dependencies: "curl -L -O https://github.com/ninja-build/ninja/releases/download/v1.13.1/ninja-win.zip && unzip ninja-win.zip",
+              dependencies: "curl -fLO https://github.com/ninja-build/ninja/releases/download/v1.13.1/ninja-win.zip && 7z x -y ninja-win.zip",
               additional_flags: "-GNinja"
             }
           - {
               name: "Ubuntu",
               os: ubuntu-latest,
-              dependencies: "sudo apt install -yqq libgl-dev libgl1-mesa-dev libegl1-mesa-dev libdrm-dev libxcomposite-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb-*-dev libX11-*-dev libz-dev libtinfo6 libxext-dev",
+              dependencies: "sudo apt-get update -qq && sudo apt-get install -yqq libgl-dev libgl1-mesa-dev libegl1-mesa-dev libdrm-dev libxcomposite-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb-*-dev libX11-*-dev libz-dev libtinfo6 libxext-dev",
               additional_flags: ""
             }
           - {
@@ -55,10 +55,6 @@ jobs:
         run: |
           ${{ matrix.config.dependencies }}
 
-      - name: Download OSSIA SDK
-        uses: ossia/actions/download-ossia-sdk@master
-        id: ossia-sdk
-
       - name: Download Score SDK
         uses: ossia/actions/download-score-sdk@master
         id: score-sdk
@@ -66,7 +62,46 @@ jobs:
           version: "${{ matrix.version }}"
           extract-path: "${{ runner.temp }}/sdk"
 
+      - name: Check score HID support
+        id: hid
+        shell: bash
+        env:
+          SDK: ${{ steps.score-sdk.outputs.sdk-path }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          config="$SDK/include/ossia-config.hpp"
+          test -f "$config"
+          if ! grep -Eq '^#define OSSIA_PROTOCOL_HID([[:space:]]|$)' "$config"; then
+            if [[ '${{ matrix.version }}' == continuous ]]; then
+              echo "::error::The continuous score SDK was built without HID support."
+              exit 1
+            fi
+            echo "::notice::This stable score release has no HID support. No Stream Deck binary can be built."
+            echo "Unsupported: this stable score SDK has no HID support." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Some SDKs export HID symbols but omit the public header. Use the
+          # exact libossia revision of the packaged score, never a moving branch.
+          header="$SDK/include/ossia/protocols/hid/hid_device.hpp"
+          if [[ ! -f "$header" ]]; then
+            score_rev=$(awk -F '"' '/^#define GIT_COMMIT / {print $2}' "$SDK/include/score/score_git_info.hpp")
+            [[ "$score_rev" =~ ^[0-9a-f]{40}$ ]]
+            rev=$(gh api "repos/ossia/score/contents/3rdparty/libossia?ref=$score_rev" --jq .sha)
+            [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+            mkdir -p "$(dirname "$header")"
+            curl -fsSL "https://raw.githubusercontent.com/ossia/libossia/$rev/src/ossia/protocols/hid/hid_device.hpp" -o "$header"
+          fi
+          echo "supported=true" >> "$GITHUB_OUTPUT"
+
+      - name: Download OSSIA SDK
+        if: steps.hid.outputs.supported == 'true'
+        uses: ossia/actions/download-ossia-sdk@master
+        id: ossia-sdk
+
       - name: Build debug
+        if: steps.hid.outputs.supported == 'true'
         uses: ossia/actions/build-addon@master
         with:
           addon-path: addon
@@ -76,6 +111,7 @@ jobs:
           additional-flags: ${{ matrix.config.additional_flags }}
 
       - name: Build release
+        if: steps.hid.outputs.supported == 'true'
         uses: ossia/actions/build-addon@master
         with:
           addon-path: addon
@@ -85,9 +121,11 @@ jobs:
           additional-flags: ${{ matrix.config.additional_flags }}
 
       - name: Upload release
+        if: steps.hid.outputs.supported == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: plugin-${{ matrix.config.os }}
+          name: plugin-${{ matrix.config.os }}-${{ matrix.version }}
+          if-no-files-found: error
           path: |
             install/*
 
