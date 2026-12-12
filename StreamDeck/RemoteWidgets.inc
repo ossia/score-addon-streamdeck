@@ -100,5 +100,5 @@ DECK_WIDGET(TreeRoot, DeviceTree, "tree_root", "Root", "Return to the list of de
 DECK_WIDGET(TreeUp, DeviceTree, "tree_up", "Parent", "Go up one level in the device tree.")
 DECK_WIDGET(TreePrevious, DeviceTree, "tree_previous", "Previous entries", "Show the previous group of entries at this level.")
 DECK_WIDGET(TreeNext, DeviceTree, "tree_next", "Next entries", "Show the next group of entries at this level.")
-DECK_WIDGET(TreeDecrease, DeviceTree, "tree_decrease", "Value −", "Decrease the selected numeric parameter.")
-DECK_WIDGET(TreeIncrease, DeviceTree, "tree_increase", "Value +", "Increase the selected number, toggle a switch or send an impulse.")
+DECK_WIDGET(TreeDecrease, DeviceTree, "tree_decrease", "Value −", "Decrease the selected number. Hold to repeat.")
+DECK_WIDGET(TreeIncrease, DeviceTree, "tree_increase", "Value +", "Increase the selected number. Hold to repeat. Switches and impulses fire once per press.")

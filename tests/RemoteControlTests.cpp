@@ -380,13 +380,40 @@ TEST_CASE("Device navigation selects without writing and forgets removed paramet
     CHECK(gain->value() == ossia::value{13});
     tap(4);
     CHECK(gain->value() == ossia::value{12});
+
+    auto value = [&] { return gain->value().get<int>(); };
+    for(int direction : {1, -1})
+    {
+      const int key = direction > 0 ? 3 : 4;
+      const int start = value();
+      deck.press(key, true);
+      CHECK(value() == start + direction);
+      REQUIRE(score::test::wait_until(
+          [&] { return (value() - start) * direction >= 3; }, 1500));
+      deck.press(key, false);
+      const int end = value();
+      score::test::run_events_for(180);
+      CHECK(value() == end);
+    }
+
+    deck.press(3, true);
+    const int beforeNavigation = value();
+    tap(1);
+    tap(0);
+    score::test::run_events_for(420);
+    CHECK(value() == beforeNavigation);
+    CHECK(flag->value() == ossia::value{false});
+    deck.press(3, false);
+    tap(2);
     tap(1);
     tap(3);
     CHECK(flag->value() == ossia::value{false});
     tap(0);
     CHECK(flag->value() == ossia::value{false});
-    tap(3);
+    deck.press(3, true);
     CHECK(flag->value() == ossia::value{true});
+    CHECK_FALSE(score::test::wait_until([&] { return !flag->value().get<bool>(); }, 450));
+    deck.press(3, false);
     tap(2);
     tap(0);
     tree.removeNode(root->childAt(0).begin());
