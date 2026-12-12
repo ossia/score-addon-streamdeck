@@ -1,6 +1,7 @@
 #pragma once
 #include "AudioWidgets.hpp"
 #include "DeviceTreeWidgets.hpp"
+#include "KeyRepeat.hpp"
 #include "ParameterBank.hpp"
 #include "PlaybackWidgets.hpp"
 #include "PresetWidgets.hpp"
@@ -12,6 +13,8 @@ class Engine;
 
 class RemoteControl final : public QObject
 {
+  KeyRepeat m_holds{*this};
+
 public:
   RemoteControl(const score::DocumentContext& doc, Engine& engine);
   void pageChanged();
@@ -22,6 +25,8 @@ public:
   ParameterBank bank;
 
 private:
+  void timerEvent(QTimerEvent* event) override;
+  void dispatch(RemoteWidget widget, int row, int delta, bool repeating);
   void monitor(const RemoteWidget& widget, Style& style);
   bool pending(const RemoteWidget& w) const;
   const score::DocumentContext& m_doc;

@@ -1,11 +1,9 @@
 #include "DeviceTreeWidgets.hpp"
+#include "KeyRepeat.hpp"
 
 #include <State/ValueConversion.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
-
-#include <score/application/GUIApplicationContext.hpp>
-#include <score/document/DocumentContext.hpp>
 
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -110,15 +108,15 @@ ossia::value step(T current, const ossia::domain& domain, int direction)
 
 }
 
-void DeviceTreeWidgets::adjust(Tree& model, bool repeating)
+void DeviceTreeWidgets::adjust(Tree& model, const W& w, bool repeating)
 {
-  auto p = writable(model, m_selected, m_action);
+  auto p = writable(model, m_selected, w.type);
   if(!p)
-    return stopRepeat();
+    return m_holds.stop(KeyRepeat::Tree);
   const auto value = p->value();
   const bool numeric = value.get_type() == Type::INT || value.get_type() == Type::FLOAT;
   if(value.get_type() != p->get_value_type() || (repeating && !numeric))
-    return stopRepeat();
+    return m_holds.stop(KeyRepeat::Tree);
 
   ossia::value next;
   if(auto b = value.target<bool>())
@@ -130,41 +128,27 @@ void DeviceTreeWidgets::adjust(Tree& model, bool repeating)
     const auto& live = p->get_domain();
     const auto& domain = live ? live
         : model.nodeFromModelIndex(m_selected).get<Device::AddressSettings>().domain.get();
-    const int direction = m_action == W::TreeIncrease ? 1 : -1;
+    const int direction = w.type == W::TreeIncrease ? 1 : -1;
     if(auto i = value.target<int>())
       next = step(*i, domain, direction);
     else if(auto f = value.target<float>())
       next = step(*f, domain, direction);
   }
   if(!next.valid())
-    return stopRepeat();
+    return m_holds.stop(KeyRepeat::Tree);
 
   if(numeric && !repeating)
-    m_repeat.start(300);
+    m_holds.start(w.anchor, KeyRepeat::Tree, KeyRepeat::Continuous);
   const auto index
       = model.index(m_selected.row(), int(Explorer::Column::Value), m_selected.parent());
   if(!model.setData(index, QVariant::fromValue(std::move(next)), Qt::EditRole))
-    stopRepeat();
+    m_holds.stop(KeyRepeat::Tree);
 }
 
-DeviceTreeWidgets::DeviceTreeWidgets(const score::DocumentContext& doc)
+DeviceTreeWidgets::DeviceTreeWidgets(const score::DocumentContext& doc, KeyRepeat& holds)
     : m_doc{doc}
+    , m_holds{holds}
 {
-  QObject::connect(&m_repeat, &QTimer::timeout, &m_repeat, [this] {
-    auto model = Explorer::try_deviceExplorerFromContext(m_doc);
-    if(!model || m_doc.app.currentDocument() != &m_doc)
-      return stopRepeat();
-    sync(*model);
-    if(m_repeat.interval() != 75)
-      m_repeat.setInterval(75);
-    adjust(*model, true);
-  });
-}
-
-void DeviceTreeWidgets::release(int key)
-{
-  if(key == m_valueKey)
-    stopRepeat();
 }
 
 void DeviceTreeWidgets::resize(int count)
@@ -190,10 +174,11 @@ QModelIndex DeviceTreeWidgets::entry(const Tree& model, int slot) const
   return model.index(m_page * m_count + slot, int(Explorer::Column::Name), m_folder);
 }
 
-void DeviceTreeWidgets::press(const W& w)
+void DeviceTreeWidgets::press(const W& w, bool repeating)
 {
-  stopRepeat();
   auto model = Explorer::try_deviceExplorerFromContext(m_doc);
+  if(!repeating || !model)
+    m_holds.stop(KeyRepeat::Tree);
   if(!model)
     return;
   const int last = sync(*model);
@@ -223,20 +208,17 @@ void DeviceTreeWidgets::press(const W& w)
       m_folder = m_folder.parent();
       break;
     case W::TreePrevious:
-      if(!m_page)
-        return;
-      --m_page;
+    case W::TreeNext: {
+      const int step = w.type == W::TreeNext ? 1 : -1;
+      if(m_page + step < 0 || m_page + step > last)
+        return m_holds.stop(KeyRepeat::Tree);
+      m_page += step;
+      if(!repeating)
+        m_holds.start(w.anchor, KeyRepeat::Tree, KeyRepeat::Discrete);
       break;
-    case W::TreeNext:
-      if(m_page == last)
-        return;
-      ++m_page;
-      break;
+    }
     case W::TreeDecrease:
-    case W::TreeIncrease:
-      m_valueKey = w.anchor;
-      m_action = w.type;
-      return adjust(*model, false);
+    case W::TreeIncrease: return adjust(*model, w, repeating);
     default: return;
   }
   m_selected = QModelIndex{};

@@ -23,6 +23,7 @@ score_common_setup()
 set(HDRS
   StreamDeck/AudioWidgets.hpp
   StreamDeck/DeviceTreeWidgets.hpp
+  StreamDeck/KeyRepeat.hpp
   StreamDeck/ParameterBank.hpp
   StreamDeck/PlaybackWidgets.hpp
   StreamDeck/PresetWidgets.hpp
