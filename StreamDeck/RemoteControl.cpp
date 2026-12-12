@@ -79,12 +79,14 @@ void RemoteControl::stopRepeats()
 {
   bank.resetGestures();
   m_playback.stopJog();
+  m_tree.stopRepeat();
 }
 
 void RemoteControl::release(int key)
 {
   bank.release(key, m_engine.model().columns);
   m_playback.release(key);
+  m_tree.release(key);
 }
 
 bool RemoteControl::pending(const W& w) const
